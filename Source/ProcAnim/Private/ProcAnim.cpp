@@ -30,7 +30,7 @@ void FProcAnimModule::StartupModule() {
 	const TSharedPtr<FExtender> SequencerToolbarExtender = MakeShareable(new FExtender);
 	const TSharedPtr<FUICommandList> SequencerToolbarActions = MakeShared<FUICommandList>();
 
-	SequencerToolbarExtender->AddToolBarExtension("CurveEditor", EExtensionHook::After, SequencerToolbarActions,
+	SequencerToolbarExtender->AddToolBarExtension("SimpleView", EExtensionHook::After, SequencerToolbarActions,
 		FToolBarExtensionDelegate::CreateStatic(&FPASequencerToolbar::CreateSequencerToolbar));
 	
 	SequencerModule.GetToolBarExtensibilityManager()->AddExtender(SequencerToolbarExtender);
