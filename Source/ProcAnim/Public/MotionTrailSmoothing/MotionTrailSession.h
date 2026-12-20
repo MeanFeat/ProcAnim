@@ -25,6 +25,7 @@ namespace MotionTrailSmoothing
 		void ClearStrokeHistory();
 		bool Apply(FString& Error);
 		bool HasChanges() const;
+		bool HasActiveStroke() const;
 		bool AdoptLegacyLayer(FString& Error);
 		bool HasPreview() const;
 		bool HasValidSource() const;
@@ -61,7 +62,8 @@ namespace MotionTrailSmoothing
 		FString StrokeStatus;
 		bool bNeedsRecapture = false;
 		bool bApplying = false;
-
+		bool bIsTrailDirty = false;
+		
 	private:
 		struct FStrokeSnapshot
 		{
@@ -76,5 +78,10 @@ namespace MotionTrailSmoothing
 		TArray<FStrokeSnapshot> StrokeHistory;
 		FStrokeSnapshot ActiveStroke;
 		bool bHasActiveStroke = false;
+		
+		UControlRig* SelectedRig = nullptr;
+		UMovieSceneControlRigParameterTrack* SelectedTrack = nullptr;
+		FName SelectedName;
+		
 	};
 }

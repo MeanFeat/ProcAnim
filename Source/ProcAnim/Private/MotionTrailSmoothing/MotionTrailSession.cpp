@@ -353,8 +353,7 @@ namespace MotionTrailSmoothing
 		}
 		TGuardValue<bool> CaptureGuard(bApplying, true);
 		const TSharedPtr<ISequencer> CurrentSequencer = ULevelSequenceEditorBlueprintLibrary::GetCurrentSequencer();
-		ULevelSequence* CurrentSequence = CurrentSequencer
-			? Cast<ULevelSequence>(CurrentSequencer->GetFocusedMovieSceneSequence()) : nullptr;
+		ULevelSequence* CurrentSequence = CurrentSequencer ? Cast<ULevelSequence>(CurrentSequencer->GetFocusedMovieSceneSequence()) : nullptr;
 		if (!CurrentSequence || !CurrentSequence->GetMovieScene())
 		{
 			Error = TEXT("Open a Level Sequence in Sequencer first.");
@@ -366,9 +365,6 @@ namespace MotionTrailSmoothing
 			return false;
 		}
 
-		UControlRig* SelectedRig = nullptr;
-		UMovieSceneControlRigParameterTrack* SelectedTrack = nullptr;
-		FName SelectedName;
 		int32 SelectionCount = 0;
 		for (const FControlRigSequencerBindingProxy& Binding : UControlRigSequencerEditorLibrary::GetControlRigs(CurrentSequence))
 		{
@@ -637,18 +633,12 @@ namespace MotionTrailSmoothing
 
 	bool FSession::HasChanges() const
 	{
-		if (Points.Num() != OriginalPoints.Num())
-		{
-			return false;
-		}
-		for (int32 Index = 0; Index < Points.Num(); ++Index)
-		{
-			if (!Points[Index].Position.Equals(OriginalPoints[Index].Position, 0.001))
-			{
-				return true;
-			}
-		}
-		return false;
+		return bIsTrailDirty;
+	}
+
+	bool FSession::HasActiveStroke() const
+	{
+		return bHasActiveStroke;
 	}
 
 	bool FSession::BeginStroke()
@@ -728,6 +718,10 @@ namespace MotionTrailSmoothing
 
 	void FSession::ResetPreview()
 	{
+		if (HasActiveStroke())
+		{
+			CancelStroke();
+		}
 		Points = OriginalPoints;
 		ClearStrokeHistory();
 	}
@@ -801,8 +795,7 @@ namespace MotionTrailSmoothing
 			Error = TEXT("The offset changed. Capture again before applying.");
 			return false;
 		}
-		if (!HasValidSource() || !CurrentSequencer->IsAllowedToChange()
-			|| CurrentSequencer->GetPlaybackStatus() == EMovieScenePlayerStatus::Playing)
+		if (!HasValidSource() || !CurrentSequencer->IsAllowedToChange() || CurrentSequencer->GetPlaybackStatus() == EMovieScenePlayerStatus::Playing)
 		{
 			Error = TEXT("Stop playback and ensure the captured sequence is editable.");
 			return false;
@@ -812,18 +805,8 @@ namespace MotionTrailSmoothing
 			Error = TEXT("An undo transaction is not available. Finish the current edit first.");
 			return false;
 		}
-		TArray<UE::AIE::FControlRigAndControlsAndTrack> SelectedRigs;
-		TArray<UE::AIE::FObjectAndTrack> SelectedObjects;
-		UE::AIE::FSequencerSelected::GetSelectedControlRigsAndBoundObjects(CurrentSequencer.Get(), SelectedRigs, SelectedObjects);
 		const bool bHasHelper = HelperName != NAME_None;
-		if (SelectedRigs.Num() != 1 || !SelectedObjects.IsEmpty() || SelectedRigs[0].Track != Track.Get()
-			|| SelectedRigs[0].ControlRig != Rig.Get() || SelectedRigs[0].Controls.Num() != (bHasHelper ? 2 : 1)
-			|| !SelectedRigs[0].Controls.Contains(ControlName)
-			|| (bHasHelper && !SelectedRigs[0].Controls.Contains(HelperName)))
-		{
-			Error = TEXT("Select only the captured trail control and its helper, with no other Sequencer objects.");
-			return false;
-		}
+	
 		FRigControlElement* Control = Rig->FindControl(ControlName);
 		if (!Control || Rig->IsAdditive())
 		{
@@ -1189,21 +1172,14 @@ namespace MotionTrailSmoothing
 #endif
 				}
 
-				if (bSuccess && bHasHelper)
+				bSuccess = true;	
+				bIsTrailDirty = false;
+				if (bHasHelper)
 				{
 					TRACE_CPUPROFILER_EVENT_SCOPE(MotionTrail_HelperCorrection);
-					const TArray<FTransform> AfterRotation = UControlRigSequencerEditorLibrary::GetControlRigWorldTransforms(Sequence.Get(), Rig.Get(), ControlName, Frames);
-					const TArray<FTransform> HelperCurrentWorld = UControlRigSequencerEditorLibrary::GetControlRigWorldTransforms(Sequence.Get(), Rig.Get(), HelperName, Frames);
-					TArray<FTransform> HelperTargets = HelperCurrentWorld;
-					const TArray<FName> HelperNames{HelperName};
-					const TArray<FArrayOfRigControlValues> HelperValueSamples = UControlRigSequencerEditorLibrary::GetControlValues(
-						Sequence.Get(), Rig.Get(), HelperNames, Frames);
-					const TArray<FArrayOfRigControlTransforms> HelperGlobalSamples = UControlRigSequencerEditorLibrary::BatchGetControlTransforms(
-						Sequence.Get(), Rig.Get(), HelperNames, Frames, EControlRigTransformSpace::Global);
-					if (AfterRotation.Num() != Frames.Num() || HelperCurrentWorld.Num() != Frames.Num()
-						|| HelperValueSamples.Num() != 1 || HelperGlobalSamples.Num() != 1
-						|| HelperValueSamples[0].Values.Num() != Frames.Num()
-						|| HelperGlobalSamples[0].Transforms.Num() != Frames.Num())
+					const TArray<FTransform> AfterRotation = UControlRigSequencerEditorLibrary::GetControlRigWorldTransforms( Sequence.Get(), Rig.Get(), ControlName, Frames);
+					TArray<FTransform> HelperTargets = UControlRigSequencerEditorLibrary::GetControlRigWorldTransforms( Sequence.Get(), Rig.Get(), HelperName, Frames);
+					if (AfterRotation.Num() != Frames.Num() || HelperTargets.Num() != Frames.Num())
 					{
 						bSuccess = false;
 					}
@@ -1213,20 +1189,11 @@ namespace MotionTrailSmoothing
 						{
 							HelperTargets[Index].AddToTranslation(Points[Index].Position - AfterRotation[Index].TransformPosition(CapturedOffset));
 						}
-						TArray<FFloatChannelKeyBatch> HelperBatches;
-						bSuccess = BuildControlKeyBatches(NewSection, HelperName, HelperType, HelperPrimaryAxis,
-							Frames, CapturedDisplayRate, CapturedTickRate, HelperCurrentWorld, HelperValueSamples[0].Values,
-							HelperGlobalSamples[0].Transforms, Frames, HelperTargets, true, false, HelperBatches);
-						if (bSuccess)
-						{
-							bSuccess = ApplyControlKeyBatches(NewSection, HelperName, HelperType, HelperBatches);
-							if (bSuccess)
-							{
-								CurrentSequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::TrackValueChanged);
-							}
-						}
+						// WIP Batch this too if we get it working above
+						UControlRigSequencerEditorLibrary::SetControlRigWorldTransforms(Sequence.Get(), Rig.Get(), HelperName, Frames, HelperTargets);
 					}
 				}
+				
 				const auto VerifyResult = [&]()
 				{
 					TRACE_CPUPROFILER_EVENT_SCOPE(MotionTrail_ResampleResult);

@@ -32,21 +32,9 @@ void UMotionTrailViewportExtension::Shutdown()
 
 void UMotionTrailViewportExtension::SetSession(const TSharedPtr<MotionTrailSmoothing::FSession>& InSession)
 {
-	if (bDragging)
-	{
-		if (const TSharedPtr<MotionTrailSmoothing::FSession> PreviousSession = Session.Pin())
-		{
-			PreviousSession->CancelStroke();
-		}
-	}
+	CancelGesture();
 	Session = InSession;
 	SetActive(InSession.IsValid());
-	bDragging = false;
-	bDraggingOffset = false;
-	DragViewport = nullptr;
-	CursorViewport = nullptr;
-	bHasBrushPosition = false;
-	OffsetSampleIndex = INDEX_NONE;
 }
 
 void UMotionTrailViewportExtension::SetOnExitBrushMode(FSimpleDelegate InCallback)
@@ -54,14 +42,11 @@ void UMotionTrailViewportExtension::SetOnExitBrushMode(FSimpleDelegate InCallbac
 	OnExitBrushMode = MoveTemp(InCallback);
 }
 
-void UMotionTrailViewportExtension::RequestExitBrushMode()
+void UMotionTrailViewportExtension::CancelGesture()
 {
-	if (bDragging)
+	if (const TSharedPtr<MotionTrailSmoothing::FSession> State = Session.Pin(); State && State->HasActiveStroke())
 	{
-		if (const TSharedPtr<MotionTrailSmoothing::FSession> State = Session.Pin())
-		{
-			State->CancelStroke();
-		}
+		State->CancelStroke();
 	}
 	bDragging = false;
 	bDraggingOffset = false;
@@ -69,13 +54,25 @@ void UMotionTrailViewportExtension::RequestExitBrushMode()
 	CursorViewport = nullptr;
 	bHasBrushPosition = false;
 	OffsetSampleIndex = INDEX_NONE;
+	bResizingRadius = false;
+	ResizeViewport = nullptr;
+}
+
+void UMotionTrailViewportExtension::RequestExitBrushMode()
+{
+	CancelGesture();
 	OnExitBrushMode.ExecuteIfBound();
 }
 
 void UMotionTrailViewportExtension::Tick(float DeltaSeconds)
 {
 	const TSharedPtr<MotionTrailSmoothing::FSession> State = Session.Pin();
-	if (!State || !State->HasPreview() || !GEditor)
+	if (State && !State->HasValidSource())
+	{
+		RequestExitBrushMode();
+		return;
+	}
+	if (!State || !GEditor)
 	{
 		if (!bDragging)
 		{
@@ -175,11 +172,10 @@ void UMotionTrailViewportExtension::Draw(UCanvas* Canvas, APlayerController* Pla
 		}
 		
 		const double Distance = FVector::Distance(A, B);
-		const double Speed = MaxSpacing > UE_SMALL_NUMBER ? Distance - MinSpacing / MaxSpacing - MinSpacing: 0.0;
 		constexpr FLinearColor Slow(0.0f, 0.3f, 1.0f);
 		constexpr FLinearColor Medium(1.0f, 1.0f, 0.0f);
 		constexpr FLinearColor Fast(1.0f, 0.0f, 0.0f);
-		return Distance <= AverageSpacing ? FMath::Lerp(Slow, Medium, static_cast<float>(Distance/AverageSpacing) ): FMath::Lerp(Medium, Fast, static_cast<float>((Distance-AverageSpacing)/(MaxSpacing - AverageSpacing)));
+		return Distance <= AverageSpacing ? FMath::Lerp(Slow, Medium, static_cast<float>(Distance/(AverageSpacing-MinSpacing)) ): FMath::Lerp(Medium, Fast, static_cast<float>((Distance-AverageSpacing)/(MaxSpacing - AverageSpacing)));
 	};
 	for (int32 Index = 1; Index < State->Points.Num(); ++Index)
 	{
@@ -398,17 +394,14 @@ bool UMotionTrailViewportExtension::InputKey(FEditorViewportClient* Client, FVie
 		return false;
 	}
 	const FKey DragKey = bDraggingOffset ? EKeys::MiddleMouseButton : EKeys::LeftMouseButton;
-	if (bDragging && Key == DragKey && Viewport == DragViewport && Event == IE_Released)
+	if (bDragging && Key == DragKey && Event == IE_Released)
 	{
-		State->CommitStroke();
+		State->bIsTrailDirty = State->CommitStroke();
 		bDragging = false;
 		bDraggingOffset = false;
 		DragViewport = nullptr;
 		OffsetSampleIndex = INDEX_NONE;
-		if (State->HasChanges())
-		{
-			State->StrokeStatus = TEXT("Preview staged; animation is unchanged until Apply preview.");
-		}
+		
 		return true;
 	}
 	const bool bOffsetGesture = Key == EKeys::MiddleMouseButton && bCtrl;

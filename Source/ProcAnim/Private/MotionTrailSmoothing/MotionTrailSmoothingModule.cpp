@@ -147,6 +147,14 @@ namespace
 			Collection.Reset();
 		}
 
+		void CancelActiveGesture()
+		{
+			if (Extension.IsValid())
+			{
+				Extension->CancelGesture();
+			}
+		}
+
 		struct FSequencerActionRestore
 		{
 			TWeakPtr<FUICommandList> CommandList;
@@ -310,7 +318,12 @@ namespace
 
 		void ApplyPendingPreview()
 		{
-			if (bAutoApplying || !Session || !Session->HasChanges())
+			if (bAutoApplying || !Session)
+			{
+				return;
+			}
+			CancelActiveGesture();
+			if (!Session->HasChanges())
 			{
 				return;
 			}
@@ -328,6 +341,7 @@ namespace
 
 		FReply Capture()
 		{
+			CancelActiveGesture();
 			Session->StrokeStatus.Reset();
 			FString Error;
 			if (!Session->Capture(Error))
@@ -362,6 +376,7 @@ namespace
 
 		FReply CaptureHelper()
 		{
+			CancelActiveGesture();
 			Session->StrokeStatus.Reset();
 			FString Error;
 			if (!Session->CaptureHelper(Error))
@@ -610,6 +625,7 @@ namespace
 						[
 							SNew(SButton)
 							.Text(LOCTEXT("Capture", "Capture"))
+							.IsEnabled_Lambda([this] { return !Session->HasActiveStroke(); })
 							.OnClicked_Raw(this, &FMotionTrailSmoothingEditorExtension::Capture)
 						]
 						+ SHorizontalBox::Slot().AutoWidth()
@@ -618,6 +634,7 @@ namespace
 							.Text(LOCTEXT("Reset", "Reset preview"))
 							.OnClicked_Lambda([this]
 							{
+								CancelActiveGesture();
 								Session->ResetPreview();
 								Session->StrokeStatus = Session->bNeedsRecapture
 									                        ? TEXT("Preview reset. Capture again.")
@@ -630,6 +647,10 @@ namespace
 					[
 						SNew(SButton)
 						.Text(LOCTEXT("ApplyPreview", "Apply preview"))
+						.IsEnabled_Lambda([this]
+						{
+							return Session->HasChanges() && !Session->HasActiveStroke();
+						})
 						.ToolTipText(LOCTEXT("ApplyPreviewTip",
 						                     "Write all staged strokes as one undoable edit. This can temporarily block the editor."))
 						.OnClicked_Raw(this, &FMotionTrailSmoothingEditorExtension::ApplyPreview)
@@ -641,6 +662,10 @@ namespace
 						[
 							SNew(SButton)
 							.Text(LOCTEXT("CaptureHelper", "Capture selected translation helper"))
+							.IsEnabled_Lambda([this]
+							{
+								return !Session->HasChanges() && !Session->HasActiveStroke();
+							})
 							.ToolTipText(LOCTEXT("CaptureHelperTip",
 							                     "After capturing the trail, select only a translation control on the same rig and click here. The helper must move the trail control."))
 							.OnClicked_Raw(this, &FMotionTrailSmoothingEditorExtension::CaptureHelper)
@@ -649,7 +674,10 @@ namespace
 						[
 							SNew(SButton)
 							.Text(LOCTEXT("ClearHelper", "Remove helper"))
-							.IsEnabled_Lambda([this] { return !Session->HasChanges(); })
+							.IsEnabled_Lambda([this]
+							{
+								return !Session->HasChanges() && !Session->HasActiveStroke();
+							})
 							.OnClicked_Lambda([this]
 							{
 								Session->ClearHelper();
@@ -663,6 +691,7 @@ namespace
 					[
 						SNew(SButton)
 						.Text(LOCTEXT("AdoptLayer", "Adopt existing brush layer"))
+						.IsEnabled_Lambda([this] { return !Session->HasActiveStroke(); })
 						.ToolTipText(LOCTEXT("AdoptLayerTip",
 						                     "Reuse a uniquely named additive Motion Trail Brush layer created by an earlier version."))
 						.OnClicked_Raw(this, &FMotionTrailSmoothingEditorExtension::AdoptLegacyLayer)

@@ -14,6 +14,7 @@ class UMotionTrailViewportExtension : public UEditorWorldExtension
 public:
 	void SetSession(const TSharedPtr<MotionTrailSmoothing::FSession>& InSession);
 	void SetOnExitBrushMode(FSimpleDelegate InCallback);
+	void CancelGesture();
 	virtual void Init() override;
 	virtual void Shutdown() override;
 	virtual void Tick(float DeltaSeconds) override;
