@@ -175,7 +175,14 @@ void UMotionTrailViewportExtension::Draw(UCanvas* Canvas, APlayerController* Pla
 		constexpr FLinearColor Slow(0.0f, 0.3f, 1.0f);
 		constexpr FLinearColor Medium(1.0f, 1.0f, 0.0f);
 		constexpr FLinearColor Fast(1.0f, 0.0f, 0.0f);
-		return Distance <= AverageSpacing ? FMath::Lerp(Slow, Medium, static_cast<float>(Distance/(AverageSpacing-MinSpacing)) ): FMath::Lerp(Medium, Fast, static_cast<float>((Distance-AverageSpacing)/(MaxSpacing - AverageSpacing)));
+		if (Distance <= AverageSpacing)
+		{
+			return FMath::Lerp(Slow, Medium, static_cast<float>((Distance-MinSpacing)/(AverageSpacing-MinSpacing)) );
+		}
+		else
+		{
+			return FMath::Lerp(Medium, Fast, static_cast<float>((Distance-AverageSpacing)/(MaxSpacing - AverageSpacing)));
+		}
 	};
 	for (int32 Index = 1; Index < State->Points.Num(); ++Index)
 	{
