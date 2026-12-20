@@ -9,11 +9,28 @@ namespace MotionTrailSmoothing
 			return FMath::IsFinite(V.X) && FMath::IsFinite(V.Y) && FMath::IsFinite(V.Z);
 		}
 
-		bool IsValid(const TArray<FPoint>& Points, const FBrush& Brush)
+		bool IsValidBrush(const FBrush& Brush)
 		{
 			if (!IsFinite(Brush.Center) || !FMath::IsFinite(Brush.InnerRadius)
 				|| !FMath::IsFinite(Brush.Radius) || Brush.InnerRadius < 0.0
 				|| Brush.Radius <= 0.0 || Brush.InnerRadius > Brush.Radius)
+			{
+				return false;
+			}
+			switch (Brush.Falloff)
+			{
+			case EFalloffProfile::Gaussian:
+			case EFalloffProfile::Linear:
+			case EFalloffProfile::Absolute:
+				return true;
+			default:
+				return false;
+			}
+		}
+
+		bool IsValid(const TArray<FPoint>& Points, const FBrush& Brush)
+		{
+			if (!IsValidBrush(Brush))
 			{
 				return false;
 			}
@@ -27,20 +44,33 @@ namespace MotionTrailSmoothing
 			return true;
 		}
 
-		double Weight(const FVector& Position, const FBrush& Brush)
+	}
+
+	double Weight(const FVector& Position, const FBrush& Brush)
+	{
+		if (!IsValidBrush(Brush) || !IsFinite(Position))
 		{
-			const double Distance = FVector::Distance(Position, Brush.Center);
-			if (Distance <= Brush.InnerRadius)
-			{
-				return 1.0;
-			}
-			if (Distance >= Brush.Radius)
-			{
-				return 0.0;
-			}
-			const double T = (Distance - Brush.InnerRadius) / (Brush.Radius - Brush.InnerRadius);
-			return 1.0 - T * T * (3.0 - 2.0 * T);
+			return 0.0;
 		}
+
+		const double Distance = FVector::Distance(Position, Brush.Center);
+		if (Distance >= Brush.Radius)
+		{
+			return 0.0;
+		}
+		if (Brush.Falloff == EFalloffProfile::Absolute || Distance <= Brush.InnerRadius)
+		{
+			return 1.0;
+		}
+
+		const double T = (Distance - Brush.InnerRadius) / (Brush.Radius - Brush.InnerRadius);
+		if (Brush.Falloff == EFalloffProfile::Linear)
+		{
+			return 1.0 - T;
+		}
+
+		const double EdgeValue = FMath::Exp(-4.5);
+		return (FMath::Exp(-4.5 * T * T) - EdgeValue) / (1.0 - EdgeValue);
 	}
 
 	TArray<FPoint> MakeOffsetTrail(const TArray<FTransform>& ControlTransforms, const FVector& LocalOffset)
@@ -81,14 +111,21 @@ namespace MotionTrailSmoothing
 			return true;
 		}
 		const TArray<FPoint> Original = Points;
+		const bool bDuplicatedSeam = bLoop
+			&& (Original[0].Position - Original.Last().Position).SizeSquared() <= FMath::Square(0.01);
 		for (int32 Index = 0; Index < Points.Num(); ++Index)
 		{
 			if (Original[Index].bLocked || (!bLoop && (Index == 0 || Index == Points.Num() - 1)))
 			{
 				continue;
 			}
-			const int32 Previous = (Index + Points.Num() - 1) % Points.Num();
-			const int32 Next = (Index + 1) % Points.Num();
+			int32 Previous = (Index + Points.Num() - 1) % Points.Num();
+			int32 Next = (Index + 1) % Points.Num();
+			if (bDuplicatedSeam && (Index == 0 || Index == Points.Num() - 1))
+			{
+				Previous = Points.Num() - 2;
+				Next = 1;
+			}
 			const FVector Target = (Original[Previous].Position + Original[Next].Position) * 0.5;
 			Points[Index].Position = FMath::Lerp(Original[Index].Position, Target,
 				Strength * Weight(Original[Index].Position, Brush));

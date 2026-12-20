@@ -1,34 +1,66 @@
 #include "MotionTrailSmoothingModule.h"
 
 #include "Editor.h"
+#include "EditorModeManager.h"
 #include "EditorWorldExtension.h"
-#include "Framework/Application/SlateApplication.h"
+#include "Framework/Docking/TabManager.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
+#include "Framework/Commands/UICommandList.h"
+#include "InteractiveToolManager.h"
 #include "ISequencerModule.h"
 #include "ISequencer.h"
+#include "LevelEditor.h"
+#include "SLevelViewport.h"
 #include "MotionTrailSession.h"
 #include "MotionTrailViewportExtension.h"
 #include "Modules/ModuleManager.h"
+#include "SequencerCommands.h"
+#include "WorkspaceMenuStructure.h"
 #include "Styling/AppStyle.h"
+#include "Tools/EdModeInteractiveToolsContext.h"
+#include "WorkspaceMenuStructureModule.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SCheckBox.h"
+#include "Widgets/Input/SComboBox.h"
 #include "Widgets/Input/SNumericEntryBox.h"
+#include "Widgets/Docking/SDockTab.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/Text/STextBlock.h"
-#include "Widgets/SWindow.h"
 
 #define LOCTEXT_NAMESPACE "MotionTrailSmoothing"
 
 namespace
 {
+	const FName MotionTrailTabId(TEXT("MotionTrailSmoothing"));
+
+	FText FalloffProfileText(MotionTrailSmoothing::EFalloffProfile Profile)
+	{
+		switch (Profile)
+		{
+		case MotionTrailSmoothing::EFalloffProfile::Linear:
+			return LOCTEXT("LinearFalloff", "Linear");
+		case MotionTrailSmoothing::EFalloffProfile::Absolute:
+			return LOCTEXT("AbsoluteFalloff", "Absolute");
+		case MotionTrailSmoothing::EFalloffProfile::Gaussian:
+		default:
+			return LOCTEXT("GaussianFalloff", "Gaussian");
+		}
+	}
+
 	class FMotionTrailSmoothingEditorExtension
 	{
 	public:
 		void Startup()
 		{
 			Session = MakeShared<MotionTrailSmoothing::FSession>();
+			FalloffOptions.Add(MakeShared<MotionTrailSmoothing::EFalloffProfile>(
+				MotionTrailSmoothing::EFalloffProfile::Gaussian));
+			FalloffOptions.Add(MakeShared<MotionTrailSmoothing::EFalloffProfile>(
+				MotionTrailSmoothing::EFalloffProfile::Linear));
+			FalloffOptions.Add(MakeShared<MotionTrailSmoothing::EFalloffProfile>(
+				MotionTrailSmoothing::EFalloffProfile::Absolute));
 			UndoHandle = FEditorDelegates::PostUndoRedo.AddLambda([this]
 			{
 				if (Session && !Session->Frames.IsEmpty())
@@ -38,6 +70,11 @@ namespace
 						"Animation was undone or redone. Reset any pending preview and capture again.");
 				}
 			});
+			FGlobalTabmanager::Get()->RegisterNomadTabSpawner(MotionTrailTabId,
+				FOnSpawnTab::CreateRaw(this, &FMotionTrailSmoothingEditorExtension::SpawnTab))
+				.SetDisplayName(LOCTEXT("TabDisplayName", "Motion Trail Brush"))
+				.SetTooltipText(LOCTEXT("TabTooltip", "Edit a staged motion-trail preview."))
+				.SetGroup(WorkspaceMenu::GetMenuStructure().GetLevelEditorCategory());
 			ISequencerModule& SequencerModule = FModuleManager::LoadModuleChecked<ISequencerModule>("Sequencer");
 			ToolbarExtender = MakeShared<FExtender>();
 			ToolbarExtender->AddToolBarExtension("SimpleView", EExtensionHook::After, nullptr,
@@ -50,12 +87,12 @@ namespace
 		{
 			StopPreview();
 			FEditorDelegates::PostUndoRedo.Remove(UndoHandle);
-			if (Window.IsValid())
+			if (TSharedPtr<SDockTab> ExistingTab = Tab.Pin())
 			{
-				Window.Pin()->SetOnWindowClosed(FOnWindowClosed());
-				Window.Pin()->RequestDestroyWindow();
-				Window.Reset();
+				ExistingTab->RequestCloseTab();
 			}
+			Tab.Reset();
+			FGlobalTabmanager::Get()->UnregisterNomadTabSpawner(MotionTrailTabId);
 			if (ISequencerModule* SequencerModule = FModuleManager::GetModulePtr<ISequencerModule>("Sequencer"))
 			{
 				SequencerModule->GetToolBarExtensibilityManager()->RemoveExtender(ToolbarExtender);
@@ -68,20 +105,39 @@ namespace
 		void AddToolbar(FToolBarBuilder& Builder)
 		{
 			Builder.AddToolBarButton(
-				FUIAction(FExecuteAction::CreateRaw(this, &FMotionTrailSmoothingEditorExtension::OpenWindow)),
+				FUIAction(FExecuteAction::CreateLambda([]
+				{
+					FGlobalTabmanager::Get()->TryInvokeTab(MotionTrailTabId);
+				})),
 				NAME_None, LOCTEXT("Toolbar", "Trail Brush"),
-				LOCTEXT("ToolbarTip", "Open the motion trail brush."),
+				LOCTEXT("ToolbarTip", "Open the dockable motion trail brush."),
 				FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Edit"));
 		}
 
 		void StopPreview()
 		{
+			RestoreSequencerPlayActions();
 			if (TSharedPtr<ISequencer> CurrentSequencer = ObservedSequencer.Pin())
 			{
 				CurrentSequencer->OnMovieSceneDataChanged().Remove(DataChangedHandle);
+				CurrentSequencer->OnGlobalTimeChanged().Remove(TimeChangedHandle);
 			}
 			ObservedSequencer.Reset();
 			DataChangedHandle.Reset();
+			TimeChangedHandle.Reset();
+			if (ObservedToolManager.IsValid())
+			{
+				ObservedToolManager->OnToolStarted.Remove(ToolStartedHandle);
+			}
+			ObservedToolManager.Reset();
+			ToolStartedHandle.Reset();
+			if (ObservedModeTools && ObservedLevelViewport.IsValid() && ModeChangedHandle.IsValid())
+			{
+				ObservedModeTools->OnEditorModeIDChanged().Remove(ModeChangedHandle);
+			}
+			ObservedModeTools = nullptr;
+			ObservedLevelViewport.Reset();
+			ModeChangedHandle.Reset();
 			if (Collection.IsValid() && Extension.IsValid())
 			{
 				Extension->SetSession(nullptr);
@@ -89,6 +145,87 @@ namespace
 			}
 			Extension.Reset();
 			Collection.Reset();
+		}
+
+		struct FSequencerActionRestore
+		{
+			TWeakPtr<FUICommandList> CommandList;
+			TSharedPtr<const FUICommandInfo> Command;
+			FUIAction Action;
+		};
+
+		void HookSequencerPlayCommand(const TSharedPtr<FUICommandList>& CommandList,
+			const TSharedPtr<const FUICommandInfo>& Command, const TWeakPtr<ISequencer>& WeakSequencer)
+		{
+			if (!CommandList.IsValid() || !Command.IsValid() || !CommandList->IsActionMapped(Command))
+			{
+				return;
+			}
+			const FUIAction* ExistingAction = CommandList->GetActionForCommand(Command);
+			if (!ExistingAction)
+			{
+				return;
+			}
+			FUIAction OriginalAction = *ExistingAction;
+			FUIAction WrappedAction = OriginalAction;
+			WrappedAction.ExecuteAction = FExecuteAction::CreateLambda([this, OriginalAction, WeakSequencer]
+			{
+				if (const TSharedPtr<ISequencer> CurrentSequencer = WeakSequencer.Pin();
+					CurrentSequencer && CurrentSequencer->GetPlaybackStatus() != EMovieScenePlayerStatus::Playing)
+				{
+					ApplyPendingPreview();
+				}
+				OriginalAction.ExecuteAction.ExecuteIfBound();
+			});
+			CommandList->MapAction(Command, WrappedAction);
+			FSequencerActionRestore& Restore = PlaybackActionRestores.AddDefaulted_GetRef();
+			Restore.CommandList = CommandList;
+			Restore.Command = Command;
+			Restore.Action = MoveTemp(OriginalAction);
+		}
+
+		void HookSequencerPlayCommands(const TSharedPtr<ISequencer>& CurrentSequencer)
+		{
+			if (!CurrentSequencer.IsValid())
+			{
+				return;
+			}
+			const ESequencerCommandBindings BindingTypes[] = {
+				ESequencerCommandBindings::Sequencer,
+				ESequencerCommandBindings::Shared,
+				ESequencerCommandBindings::CurveEditor
+			};
+			TArray<TSharedPtr<FUICommandList>> CommandLists;
+			for (const ESequencerCommandBindings BindingType : BindingTypes)
+			{
+				TSharedPtr<FUICommandList> CommandList = CurrentSequencer->GetCommandBindings(BindingType);
+				if (CommandList.IsValid() && !CommandLists.Contains(CommandList))
+				{
+					CommandLists.Add(MoveTemp(CommandList));
+				}
+			}
+			const FSequencerCommands& Commands = FSequencerCommands::Get();
+			const TWeakPtr<ISequencer> WeakSequencer = CurrentSequencer;
+			for (const TSharedPtr<FUICommandList>& CommandList : CommandLists)
+			{
+				HookSequencerPlayCommand(CommandList, Commands.TogglePlay, WeakSequencer);
+				HookSequencerPlayCommand(CommandList, Commands.TogglePlayViewport, WeakSequencer);
+				HookSequencerPlayCommand(CommandList, Commands.PlayForward, WeakSequencer);
+				HookSequencerPlayCommand(CommandList, Commands.ShuttleForward, WeakSequencer);
+				HookSequencerPlayCommand(CommandList, Commands.ShuttleBackward, WeakSequencer);
+			}
+		}
+
+		void RestoreSequencerPlayActions()
+		{
+			for (FSequencerActionRestore& Restore : PlaybackActionRestores)
+			{
+				if (const TSharedPtr<FUICommandList> CommandList = Restore.CommandList.Pin())
+				{
+					CommandList->MapAction(Restore.Command, Restore.Action);
+				}
+			}
+			PlaybackActionRestores.Reset();
 		}
 
 		bool StartPreview()
@@ -115,9 +252,48 @@ namespace
 			Collection = NewCollection;
 			Extension = NewExtension;
 			NewExtension->SetSession(Session);
+			NewExtension->SetOnExitBrushMode(FSimpleDelegate::CreateRaw(
+				this, &FMotionTrailSmoothingEditorExtension::StopPreview));
+			if (FLevelEditorModule* LevelEditorModule = FModuleManager::GetModulePtr<FLevelEditorModule>("LevelEditor"))
+			{
+				ObservedLevelViewport = LevelEditorModule->GetFirstActiveLevelViewport();
+			}
+			if (const TSharedPtr<SLevelViewport> ActiveViewport = ObservedLevelViewport.Pin())
+			{
+				ObservedModeTools = ActiveViewport->GetLevelViewportClient().GetModeTools();
+			}
+			if (ObservedModeTools)
+			{
+				ModeChangedHandle = ObservedModeTools->OnEditorModeIDChanged().AddLambda(
+					[this](const FEditorModeID&, bool)
+					{
+						StopPreview();
+					});
+				if (UModeManagerInteractiveToolsContext* ToolsContext = ObservedModeTools->GetInteractiveToolsContext())
+				{
+					ObservedToolManager = ToolsContext->ToolManager;
+					if (ObservedToolManager.IsValid())
+					{
+						ToolStartedHandle = ObservedToolManager->OnToolStarted.AddLambda(
+							[this](UInteractiveToolManager*, UInteractiveTool*)
+							{
+								StopPreview();
+							});
+					}
+				}
+			}
 			if (TSharedPtr<ISequencer> CurrentSequencer = Session->Sequencer.Pin())
 			{
 				ObservedSequencer = CurrentSequencer;
+				HookSequencerPlayCommands(CurrentSequencer);
+				TimeChangedHandle = CurrentSequencer->OnGlobalTimeChanged().AddLambda([this]
+				{
+					if (const TSharedPtr<ISequencer> Sequencer = ObservedSequencer.Pin();
+						Sequencer && Sequencer->GetPlaybackStatus() != EMovieScenePlayerStatus::Playing)
+					{
+						ApplyPendingPreview();
+					}
+				});
 				DataChangedHandle = CurrentSequencer->OnMovieSceneDataChanged().AddLambda(
 					[this](EMovieSceneDataChangeType Change)
 					{
@@ -130,6 +306,24 @@ namespace
 					});
 			}
 			return true;
+		}
+
+		void ApplyPendingPreview()
+		{
+			if (bAutoApplying || !Session || !Session->HasChanges())
+			{
+				return;
+			}
+			TGuardValue<bool> AutoApplyGuard(bAutoApplying, true);
+			FString Error;
+			if (Session->Apply(Error))
+			{
+				Session->StrokeStatus = TEXT("Pending preview applied to the Motion Trail Brush layer.");
+			}
+			else
+			{
+				Session->StrokeStatus = Error;
+			}
 		}
 
 		FReply Capture()
@@ -183,20 +377,6 @@ namespace
 			return FReply::Handled();
 		}
 
-		FReply ShowNativeTrail()
-		{
-			FString Error;
-			if (!Session->ShowNativeTrail(Error))
-			{
-				Session->StrokeStatus = Error;
-			}
-			else
-			{
-				Session->StrokeStatus = TEXT("Pinned the native motion trail and synchronized its offset.");
-			}
-			return FReply::Handled();
-		}
-
 		FReply AdoptLegacyLayer()
 		{
 			FString Error;
@@ -232,25 +412,29 @@ namespace
 				];
 		}
 
-		void OpenWindow()
+		TSharedPtr<MotionTrailSmoothing::EFalloffProfile> GetFalloffOption() const
 		{
-			if (Window.IsValid())
+			for (const TSharedPtr<MotionTrailSmoothing::EFalloffProfile>& Option : FalloffOptions)
 			{
-				Window.Pin()->BringToFront();
-				return;
+				if (Option.IsValid() && *Option == Session->Falloff)
+				{
+					return Option;
+				}
 			}
-			const TSharedRef<SWindow> NewWindow = SNew(SWindow)
-				.Title(LOCTEXT("WindowTitle", "Motion Trail Brush"))
-				.ClientSize(FVector2D(500, 650))
-				.SupportsMaximize(false)
-				.SupportsMinimize(false);
-			Window = NewWindow;
-			NewWindow->SetOnWindowClosed(FOnWindowClosed::CreateLambda([this](const TSharedRef<SWindow>&)
-			{
-				StopPreview();
-				Window.Reset();
-			}));
-			NewWindow->SetContent(
+			return nullptr;
+		}
+
+		TSharedRef<SDockTab> SpawnTab(const FSpawnTabArgs&)
+		{
+			const TSharedRef<SDockTab> NewTab = SNew(SDockTab)
+				.TabRole(ETabRole::NomadTab)
+				.Label(LOCTEXT("WindowTitle", "Motion Trail Brush"))
+				.OnTabClosed(SDockTab::FOnTabClosedCallback::CreateLambda([this](TSharedRef<SDockTab>)
+				{
+					StopPreview();
+					Tab.Reset();
+				}))
+			[
 				SNew(SBorder).Padding(12)
 				[
 					SNew(SVerticalBox)
@@ -259,7 +443,7 @@ namespace
 						SNew(STextBlock)
 						.AutoWrapText(true)
 						.Text(LOCTEXT("Instructions",
-						              "Capture one Control Rig control. Drag the preview to smudge; Shift-drag to smooth; Ctrl-middle-drag to offset. Escape cancels the current gesture. Paint as many strokes as needed, then Apply preview. Animation and the native trail do not change until applied."))
+						              "Capture one Control Rig control. Drag the preview to smudge; Shift-drag to smooth; Ctrl-middle-drag to offset. Escape cancels the current gesture. Paint as many strokes as needed, then Apply preview. Animation does not change until applied."))
 					]
 					+ SVerticalBox::Slot().AutoHeight().Padding(0, 2)
 					[
@@ -296,13 +480,45 @@ namespace
 					+ SVerticalBox::Slot().AutoHeight().Padding(0, 2)
 					[
 						NumberField(
-							LOCTEXT("InnerRadius", "Full influence radius"), [this] { return Session->InnerRadius; },
-							[this](double Value) { Session->InnerRadius = Value; }, 0.0, 100000.0)
+							LOCTEXT("InnerRadius", "Full influence radius"), [this] { return Session->InnerRadiusRatio; },
+							[this](double Value) { Session->InnerRadiusRatio = Value; }, 0.0, 100000.0)
 					]
 					+ SVerticalBox::Slot().AutoHeight().Padding(0, 2)
 					[
 						NumberField(LOCTEXT("Strength", "Smooth strength"), [this] { return Session->Strength; },
 						            [this](double Value) { Session->Strength = Value; }, 0.0, 1.0)
+					]
+					+ SVerticalBox::Slot().AutoHeight().Padding(0, 2)
+					[
+						SNew(SHorizontalBox)
+						+ SHorizontalBox::Slot().FillWidth(1).VAlign(VAlign_Center)
+						[
+							SNew(STextBlock).Text(LOCTEXT("Falloff", "Falloff profile"))
+						]
+						+ SHorizontalBox::Slot().FillWidth(1)
+						[
+							SNew(SComboBox<TSharedPtr<MotionTrailSmoothing::EFalloffProfile>>)
+							.OptionsSource(&FalloffOptions)
+							.InitiallySelectedItem(GetFalloffOption())
+							.OnGenerateWidget_Lambda([](const TSharedPtr<MotionTrailSmoothing::EFalloffProfile>& Option)
+							{
+								return SNew(STextBlock).Text(FalloffProfileText(*Option));
+							})
+							.OnSelectionChanged_Lambda(
+								[this](TSharedPtr<MotionTrailSmoothing::EFalloffProfile> Option, ESelectInfo::Type)
+								{
+									if (Option.IsValid())
+									{
+										Session->Falloff = *Option;
+									}
+								})
+							[
+								SNew(STextBlock).Text_Lambda([this]
+								{
+									return FalloffProfileText(Session->Falloff);
+								})
+							]
+						]
 					]
 					+ SVerticalBox::Slot().AutoHeight().Padding(0, 2)
 					[
@@ -324,8 +540,10 @@ namespace
 						{
 							Session->bLoop = State == ECheckBoxState::Checked;
 						})
+						.ToolTipText(LOCTEXT("LoopTip",
+						                     "Capture automatically enables looping when the first and last transforms match. You can override this setting manually; it is not recalculated until the next capture."))
 						[
-							SNew(STextBlock).Text(LOCTEXT("Loop", "Loop (unique samples)"))
+							SNew(STextBlock).Text(LOCTEXT("Loop", "Loop"))
 						]
 					]
 					+ SVerticalBox::Slot().AutoHeight().Padding(0, 4)
@@ -400,20 +618,12 @@ namespace
 							.Text(LOCTEXT("Reset", "Reset preview"))
 							.OnClicked_Lambda([this]
 							{
-								Session->Points = Session->OriginalPoints;
+								Session->ResetPreview();
 								Session->StrokeStatus = Session->bNeedsRecapture
 									                        ? TEXT("Preview reset. Capture again.")
 									                        : TEXT("Pending preview discarded.");
 								return FReply::Handled();
 							})
-						]
-						+ SHorizontalBox::Slot().AutoWidth().Padding(8, 0, 0, 0)
-						[
-							SNew(SButton)
-							.Text(LOCTEXT("NativeTrail", "Show native trail"))
-							.ToolTipText(LOCTEXT("NativeTrailTip",
-							                     "Pin the world-space native trail and set its offset to the brush offset."))
-							.OnClicked_Raw(this, &FMotionTrailSmoothingEditorExtension::ShowNativeTrail)
 						]
 					]
 					+ SVerticalBox::Slot().AutoHeight().Padding(0, 5)
@@ -466,22 +676,33 @@ namespace
 							return FText::FromString(Session->StrokeStatus.IsEmpty() ? Status : Session->StrokeStatus);
 						})
 					]
-				]);
-			FSlateApplication::Get().AddWindow(NewWindow);
+				]
+			];
+			Tab = NewTab;
 			if (Session->HasPreview())
 			{
 				StartPreview();
 			}
+			return NewTab;
 		}
 
 		TSharedPtr<MotionTrailSmoothing::FSession> Session;
 		TSharedPtr<FExtender> ToolbarExtender;
-		TWeakPtr<SWindow> Window;
+		TWeakPtr<SDockTab> Tab;
+		TArray<TSharedPtr<MotionTrailSmoothing::EFalloffProfile>> FalloffOptions;
 		TWeakObjectPtr<UEditorWorldExtensionCollection> Collection;
 		TWeakObjectPtr<UMotionTrailViewportExtension> Extension;
+		TWeakPtr<SLevelViewport> ObservedLevelViewport;
+		TWeakObjectPtr<UInteractiveToolManager> ObservedToolManager;
+		FEditorModeTools* ObservedModeTools = nullptr;
 		FDelegateHandle UndoHandle;
 		TWeakPtr<ISequencer> ObservedSequencer;
 		FDelegateHandle DataChangedHandle;
+		FDelegateHandle TimeChangedHandle;
+		FDelegateHandle ToolStartedHandle;
+		FDelegateHandle ModeChangedHandle;
+		TArray<FSequencerActionRestore> PlaybackActionRestores;
+		bool bAutoApplying = false;
 		FString Status = TEXT("Capture a control to begin.");
 	};
 }

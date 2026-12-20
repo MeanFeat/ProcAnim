@@ -13,6 +13,7 @@ class UMotionTrailViewportExtension : public UEditorWorldExtension
 
 public:
 	void SetSession(const TSharedPtr<MotionTrailSmoothing::FSession>& InSession);
+	void SetOnExitBrushMode(FSimpleDelegate InCallback);
 	virtual void Init() override;
 	virtual void Shutdown() override;
 	virtual void Tick(float DeltaSeconds) override;
@@ -23,19 +24,26 @@ public:
 private:
 	bool GetRay(FEditorViewportClient* Client, FViewport* Viewport, FVector& Origin, FVector& Direction) const;
 	bool GetDragPosition(FEditorViewportClient* Client, FViewport* Viewport, FVector& Position) const;
+	bool GetBrushPosition(FEditorViewportClient* Client, FViewport* Viewport, FVector& Position);
+	void CancelRadiusResize();
+	void RequestExitBrushMode();
 	void Paint(const FVector& Position, bool bSmooth);
 	void Draw(UCanvas* Canvas, APlayerController* PlayerController) const;
 
 	TWeakPtr<MotionTrailSmoothing::FSession> Session;
-	TArray<MotionTrailSmoothing::FPoint> BeforeStroke;
-	TArray<MotionTrailSmoothing::FPoint> BeforeOriginalPoints;
-	FVector BeforeOffset = FVector::ZeroVector;
+	FSimpleDelegate OnExitBrushMode;
 	FVector PlanePoint = FVector::ZeroVector;
 	FVector PlaneNormal = FVector::UpVector;
 	FVector LastPosition = FVector::ZeroVector;
+	FVector BrushPosition = FVector::ZeroVector;
 	FViewport* DragViewport = nullptr;
+	FViewport* CursorViewport = nullptr;
+	FViewport* ResizeViewport = nullptr;
 	bool bDragging = false;
 	bool bDraggingOffset = false;
+	bool bResizingRadius = false;
+	bool bHasBrushPosition = false;
 	int32 OffsetSampleIndex = INDEX_NONE;
+	double ResizeStartRadius = 0.0;
 	FDelegateHandle DrawHandle;
 };

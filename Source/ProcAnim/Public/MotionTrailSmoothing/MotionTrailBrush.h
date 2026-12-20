@@ -4,6 +4,13 @@
 
 namespace MotionTrailSmoothing
 {
+	enum class EFalloffProfile : uint8
+	{
+		Gaussian,
+		Linear,
+		Absolute
+	};
+
 	struct FPoint
 	{
 		FVector Position = FVector::ZeroVector;
@@ -15,7 +22,10 @@ namespace MotionTrailSmoothing
 		FVector Center = FVector::ZeroVector;
 		double InnerRadius = 0.0;
 		double Radius = 1.0;
+		EFalloffProfile Falloff = EFalloffProfile::Gaussian;
 	};
+
+	double Weight(const FVector& Position, const FBrush& Brush);
 
 	// All points are sampled from control transforms using the same local-space offset.
 	TArray<FPoint> MakeOffsetTrail(const TArray<FTransform>& ControlTransforms, const FVector& LocalOffset);

@@ -50,16 +50,18 @@ public class ProcAnim : ModuleRules
 				"Core", 
 				"UnrealEd", 
 				"InputCore",
+				"InteractiveToolsFramework",
+				"LevelEditor",
 				"Slate", 
 				"SlateCore", 
 				"Sequencer", 
-				"SequencerAnimTools",
 				"MovieScene", 
 				"LevelSequence",
 				"LevelSequenceEditor", 
 				"ControlRig", 
 				"ControlRigEditor", 
 				"Constraints", 
+				"WorkspaceMenuStructure",
 				"RenderCore"
 				// ... add private dependencies that you statically link with here ...	
 			}

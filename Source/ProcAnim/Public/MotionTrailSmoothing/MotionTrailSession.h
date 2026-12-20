@@ -17,11 +17,15 @@ namespace MotionTrailSmoothing
 		bool Capture(FString& Error);
 		bool CaptureHelper(FString& Error);
 		void ClearHelper();
+		bool BeginStroke();
+		bool CommitStroke();
+		bool CancelStroke();
+		bool UndoStroke();
+		void ResetPreview();
+		void ClearStrokeHistory();
 		bool Apply(FString& Error);
 		bool HasChanges() const;
-		bool ShowNativeTrail(FString& Error);
 		bool AdoptLegacyLayer(FString& Error);
-		void SyncNativeTrail();
 		bool HasPreview() const;
 		bool HasValidSource() const;
 		void ConstrainPreview();
@@ -29,12 +33,14 @@ namespace MotionTrailSmoothing
 
 		FVector LocalOffset = FVector(0.0, 0.0, 0.0);
 		double Radius = 20.0;
-		double InnerRadius = 5.0;
+		double InnerRadiusRatio = 5.0;
 		double Strength = 0.25;
+		EFalloffProfile Falloff = EFalloffProfile::Gaussian;
 		bool bLoop = false;
-		double TrailThickness = 2.0;
-		bool bShowSpeedHeatmap = false;
+		double TrailThickness = 5.0;
+		bool bShowSpeedHeatmap = true;
 		bool bShowFrameMarkers = false;
+		bool bAlwaysResample = false;
 		ESolveMode SolveMode = ESolveMode::Rotation;
 
 		TArray<FPoint> Points;
@@ -53,8 +59,22 @@ namespace MotionTrailSmoothing
 		FFrameRate CapturedDisplayRate;
 		FFrameRate CapturedTickRate;
 		FString StrokeStatus;
-		FGuid NativeTrailId;
 		bool bNeedsRecapture = false;
 		bool bApplying = false;
+
+	private:
+		struct FStrokeSnapshot
+		{
+			TArray<FPoint> Points;
+			TArray<FPoint> OriginalPoints;
+			FVector LocalOffset = FVector::ZeroVector;
+			FVector CapturedOffset = FVector::ZeroVector;
+		};
+
+		void RestoreStrokeSnapshot(FStrokeSnapshot&& Snapshot);
+
+		TArray<FStrokeSnapshot> StrokeHistory;
+		FStrokeSnapshot ActiveStroke;
+		bool bHasActiveStroke = false;
 	};
 }

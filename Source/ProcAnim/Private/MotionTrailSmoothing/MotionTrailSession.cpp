@@ -5,6 +5,7 @@
 #include "ConstraintsManager.h"
 #include "ControlRigSequencerEditorLibrary.h"
 #include "Channels/MovieSceneChannelProxy.h"
+#include "Channels/MovieSceneFloatChannel.h"
 #include "Editor.h"
 #include "Editor/Transactor.h"
 #include "ISequencer.h"
@@ -17,9 +18,9 @@
 #include "MovieSceneTimeHelpers.h"
 #include "Rigs/RigHierarchy.h"
 #include "ScopedTransaction.h"
+#include "Animation/MovieScene2DTransformSection.h"
 #include "Serialization/MemoryWriter.h"
 #include "Serialization/ObjectAndNameAsStringProxyArchive.h"
-#include "SequencerAnimToolsEditorLibrary.h"
 #include "Sequencer/MovieSceneControlRigParameterSection.h"
 #include "Sequencer/MovieSceneControlRigParameterTrack.h"
 #include "Tools/EvaluateSequencerTools.h"
@@ -37,6 +38,219 @@ namespace MotionTrailSmoothing
 {
 	namespace
 	{
+		struct FFloatChannelKeyBatch
+		{
+			int32 Component = INDEX_NONE;
+			TArray<FFrameNumber> Times;
+			TArray<FMovieSceneFloatValue> Values;
+			bool bChanged = false;
+		};
+
+		bool GetControlFloatChannels(UMovieSceneControlRigParameterSection* Section, const FName ControlName,
+			const ERigControlType ControlType, const bool bWriteTranslation, const bool bWriteRotation,
+			FMovieSceneFloatChannel* OutTranslation[3], FMovieSceneFloatChannel* OutRotation[3])
+		{
+			if (!Section || !Section->GetControlNameMask(ControlName))
+			{
+				return false;
+			}
+
+			const bool bVector = ControlType == ERigControlType::Position || ControlType == ERigControlType::Rotator;
+			const bool bTransform = ControlType == ERigControlType::Transform || ControlType == ERigControlType::TransformNoScale
+				|| ControlType == ERigControlType::EulerTransform;
+			if (!bVector && !bTransform)
+			{
+				return false;
+			}
+
+			const TArrayView<FMovieSceneFloatChannel*> Channels = Section->GetChannelProxy().GetChannels<FMovieSceneFloatChannel>();
+			const FChannelMapInfo* Info = Section->ControlChannelMap.Find(ControlName);
+			if (!Info || Info->ChannelIndex < 0 || !Channels.IsValidIndex(Info->ChannelIndex + (bTransform ? 5 : 2)))
+			{
+				return false;
+			}
+			for (int32 Axis = 0; Axis < 3; ++Axis)
+			{
+				if (bWriteTranslation && (bTransform || ControlType == ERigControlType::Position))
+				{
+					OutTranslation[Axis] = Channels[Info->ChannelIndex + Axis];
+				}
+				if (bWriteRotation && (bTransform || ControlType == ERigControlType::Rotator))
+				{
+					OutRotation[Axis] = Channels[Info->ChannelIndex + (bTransform ? 3 : 0) + Axis];
+				}
+			}
+			return true;
+		}
+
+		bool BuildControlKeyBatches(UMovieSceneControlRigParameterSection* Section, const FName ControlName,
+			ERigControlType ControlType, ERigControlAxis PrimaryAxis, const TArray<FFrameNumber>& SourceFrames,
+			const FFrameRate& DisplayRate, const FFrameRate& TickRate, const TArray<FTransform>& CurrentWorld,
+			const TArray<FRigControlValue>& CurrentValues, const TArray<FTransform>& CurrentGlobal,
+			const TArray<FFrameNumber>& KeyFrames, const TArray<FTransform>& TargetWorld,
+			bool bWriteTranslation, bool bWriteRotation, TArray<FFloatChannelKeyBatch>& OutBatches)
+		{
+			if (!Section || (!bWriteTranslation && !bWriteRotation) || KeyFrames.IsEmpty() || KeyFrames.Num() != TargetWorld.Num()
+				|| SourceFrames.Num() != CurrentWorld.Num() || SourceFrames.Num() != CurrentValues.Num()
+				|| SourceFrames.Num() != CurrentGlobal.Num())
+			{
+				return false;
+			}
+
+			FMovieSceneFloatChannel* TranslationChannels[3] = {nullptr, nullptr, nullptr};
+			FMovieSceneFloatChannel* RotationChannels[3] = {nullptr, nullptr, nullptr};
+			if (!GetControlFloatChannels(Section, ControlName, ControlType, bWriteTranslation, bWriteRotation,
+				TranslationChannels, RotationChannels))
+			{
+				return false;
+			}
+
+			FMovieSceneFloatChannel* Channels[6] = {
+				TranslationChannels[0], TranslationChannels[1], TranslationChannels[2],
+				RotationChannels[0], RotationChannels[1], RotationChannels[2]};
+			int32 BatchIndices[6] = {INDEX_NONE, INDEX_NONE, INDEX_NONE, INDEX_NONE, INDEX_NONE, INDEX_NONE};
+			for (int32 Component = 0; Component < 6; ++Component)
+			{
+				if ((Component < 3 && bWriteTranslation) || (Component >= 3 && bWriteRotation))
+				{
+					if (!Channels[Component])
+					{
+						return false;
+					}
+					BatchIndices[Component] = OutBatches.Num();
+					FFloatChannelKeyBatch& Batch = OutBatches.AddDefaulted_GetRef();
+					Batch.Component = Component;
+					Batch.Times.Reserve(KeyFrames.Num());
+					Batch.Values.Reserve(KeyFrames.Num());
+				}
+			}
+
+			const auto HasZeroScale = [](const FTransform& Transform)
+			{
+				const FVector Scale = Transform.GetScale3D();
+				return FMath::IsNearlyZero(Scale.X) || FMath::IsNearlyZero(Scale.Y) || FMath::IsNearlyZero(Scale.Z);
+			};
+			int32 SourceIndex = 0;
+			FFrameNumber PreviousTickFrame;
+			for (int32 Index = 0; Index < KeyFrames.Num(); ++Index)
+			{
+				while (SourceFrames.IsValidIndex(SourceIndex) && SourceFrames[SourceIndex] < KeyFrames[Index])
+				{
+					++SourceIndex;
+				}
+				if (!SourceFrames.IsValidIndex(SourceIndex) || SourceFrames[SourceIndex] != KeyFrames[Index]
+					|| CurrentWorld[SourceIndex].ContainsNaN() || CurrentGlobal[SourceIndex].ContainsNaN()
+					|| TargetWorld[Index].ContainsNaN())
+				{
+					return false;
+				}
+
+				const FTransform CurrentLocal = CurrentValues[SourceIndex].GetAsTransform(ControlType, PrimaryAxis);
+				if (CurrentLocal.ContainsNaN() || HasZeroScale(CurrentLocal) || HasZeroScale(CurrentGlobal[SourceIndex]))
+				{
+					return false;
+				}
+				const FTransform RigToWorld = CurrentGlobal[SourceIndex].GetRelativeTransformReverse(CurrentWorld[SourceIndex]);
+				const FTransform TargetGlobal = TargetWorld[Index].GetRelativeTransform(RigToWorld);
+				const FTransform ControlToRig = CurrentLocal.GetRelativeTransformReverse(CurrentGlobal[SourceIndex]);
+				const FTransform TargetLocal = TargetGlobal.GetRelativeTransform(ControlToRig);
+				if (RigToWorld.ContainsNaN() || ControlToRig.ContainsNaN() || TargetLocal.ContainsNaN()
+					|| HasZeroScale(RigToWorld) || HasZeroScale(ControlToRig))
+				{
+					return false;
+				}
+
+				const FFrameNumber TickFrame = FFrameRate::TransformTime(FFrameTime(KeyFrames[Index]), DisplayRate, TickRate).RoundToFrame();
+				if (Index > 0 && TickFrame <= PreviousTickFrame)
+				{
+					return false;
+				}
+				PreviousTickFrame = TickFrame;
+				float SectionWeight = 1.0f;
+				if (!Section->Weight.Evaluate(FFrameTime(TickFrame), SectionWeight))
+				{
+					const TOptional<float> DefaultWeight = Section->Weight.GetDefault();
+					if (DefaultWeight.IsSet())
+					{
+						SectionWeight = DefaultWeight.GetValue();
+					}
+				}
+				if (!FMath::IsFinite(SectionWeight) || FMath::IsNearlyZero(SectionWeight))
+				{
+					return false;
+				}
+				const FVector TranslationDelta = TargetLocal.GetTranslation() - CurrentLocal.GetTranslation();
+				const FRotator CurrentRotation = CurrentLocal.Rotator();
+				const FRotator TargetRotation = TargetLocal.Rotator();
+				const double TransformRotationDelta[3] = {
+					FMath::FindDeltaAngleDegrees(CurrentRotation.Roll, TargetRotation.Roll),
+					FMath::FindDeltaAngleDegrees(CurrentRotation.Pitch, TargetRotation.Pitch),
+					FMath::FindDeltaAngleDegrees(CurrentRotation.Yaw, TargetRotation.Yaw)};
+				const double RotatorDelta[3] = {TransformRotationDelta[1], TransformRotationDelta[2], TransformRotationDelta[0]};
+				for (int32 Component = 0; Component < 6; ++Component)
+				{
+					if (BatchIndices[Component] == INDEX_NONE)
+					{
+						continue;
+					}
+					FFloatChannelKeyBatch& Batch = OutBatches[BatchIndices[Component]];
+					FMovieSceneFloatChannel* Channel = Channels[Component];
+					float ExistingCurveValue = 0.0f;
+					if (!Channel->Evaluate(FFrameTime(TickFrame), ExistingCurveValue))
+					{
+						const TOptional<float> DefaultValue = Channel->GetDefault();
+						if (DefaultValue.IsSet())
+						{
+							ExistingCurveValue = DefaultValue.GetValue();
+						}
+					}
+
+					const double Delta = Component < 3 ? TranslationDelta[Component]
+						: (ControlType == ERigControlType::Rotator ? RotatorDelta[Component - 3] : TransformRotationDelta[Component - 3]);
+					const float KeyValue = static_cast<float>(ExistingCurveValue + Delta / SectionWeight);
+					if (!FMath::IsFinite(KeyValue))
+					{
+						return false;
+					}
+					Batch.Times.Add(TickFrame);
+					Batch.Values.Emplace(KeyValue);
+					Batch.bChanged |= !FMath::IsNearlyZero(Delta, 1.e-6);
+				}
+			}
+			OutBatches.RemoveAll([](const FFloatChannelKeyBatch& Batch) { return !Batch.bChanged; });
+			return true;
+		}
+
+		bool ApplyControlKeyBatches(UMovieSceneControlRigParameterSection* Section, FName ControlName,
+			ERigControlType ControlType, TArray<FFloatChannelKeyBatch>& Batches)
+		{
+			if (Batches.IsEmpty())
+			{
+				return true;
+			}
+			FMovieSceneFloatChannel* TranslationChannels[3] = {nullptr, nullptr, nullptr};
+			FMovieSceneFloatChannel* RotationChannels[3] = {nullptr, nullptr, nullptr};
+			if (!GetControlFloatChannels(Section, ControlName, ControlType, true, true, TranslationChannels, RotationChannels))
+			{
+				return false;
+			}
+			FMovieSceneFloatChannel* Channels[6] = {
+				TranslationChannels[0], TranslationChannels[1], TranslationChannels[2],
+				RotationChannels[0], RotationChannels[1], RotationChannels[2]};
+			for (const FFloatChannelKeyBatch& Batch : Batches)
+			{
+				if (Batch.Component < 0 || Batch.Component >= 6 || !Channels[Batch.Component])
+				{
+					return false;
+				}
+			}
+			for (FFloatChannelKeyBatch& Batch : Batches)
+			{
+				Channels[Batch.Component]->UpdateOrAddKeys(Batch.Times, Batch.Values);
+			}
+			return true;
+		}
+
 		struct FSectionCurves
 		{
 			TWeakObjectPtr<UMovieSceneSection> Section;
@@ -223,8 +437,7 @@ namespace MotionTrailSmoothing
 			}
 		}
 
-		const bool bKeepNativeTrail = NativeTrailId.IsValid() && Sequence.Get() == CurrentSequence
-			&& Rig.Get() == SelectedRig && ControlName == SelectedName;
+		ClearStrokeHistory();
 		Sequence = CurrentSequence;
 		Rig = SelectedRig;
 		Track = SelectedTrack;
@@ -239,16 +452,8 @@ namespace MotionTrailSmoothing
 		Points = MakeOffsetTrail(Transforms, CapturedOffset);
 		OriginalPoints = Points;
 		ClearHelper();
-		if (!bKeepNativeTrail)
-		{
-			NativeTrailId.Invalidate();
-		}
 		bNeedsRecapture = false;
 		StrokeStatus.Reset();
-		if (bKeepNativeTrail)
-		{
-			SyncNativeTrail();
-		}
 		Error.Reset();
 		return true;
 	}
@@ -310,12 +515,14 @@ namespace MotionTrailSmoothing
 		HelperTransforms = MoveTemp(NewTransforms);
 		Rig->SelectControl(ControlName, true);
 		SolveMode = ESolveMode::Rotation;
+		ClearStrokeHistory();
 		Error.Reset();
 		return true;
 	}
 
 	void FSession::ClearHelper()
 	{
+		ClearStrokeHistory();
 		if (Rig.IsValid() && HelperName != NAME_None && HelperName != ControlName)
 		{
 			Rig->SelectControl(HelperName, false);
@@ -338,53 +545,6 @@ namespace MotionTrailSmoothing
 	bool FSession::HasValidSource() const
 	{
 		return !bNeedsRecapture && CapturedOffset.Equals(LocalOffset) && HasPreview();
-	}
-
-	bool FSession::ShowNativeTrail(FString& Error)
-	{
-		TGuardValue<bool> TrailGuard(bApplying, true);
-		if (!HasValidSource())
-		{
-			Error = TEXT("Capture a control before showing its native trail.");
-			return false;
-		}
-		const FRigControlElement* Control = Rig->FindControl(ControlName);
-		const ERigControlType Type = Control ? Rig->GetHierarchy()->GetControlSettingsTopology(Control).ControlType : ERigControlType::Bool;
-		if (!Control || Control->IsAnimationChannel() || (Type != ERigControlType::Transform
-			&& Type != ERigControlType::TransformNoScale && Type != ERigControlType::EulerTransform))
-		{
-			Error = TEXT("Unreal's native motion trails support transform controls only.");
-			return false;
-		}
-		if (!USequencerAnimToolsEditorLibrary::AreMotionTrailsVisible())
-		{
-			USequencerAnimToolsEditorLibrary::SetMotionTrailsVisible(true);
-		}
-		if (!USequencerAnimToolsEditorLibrary::AreMotionTrailsVisible())
-		{
-			Error = TEXT("Could not start Unreal's motion trails.");
-			return false;
-		}
-		NativeTrailId = USequencerAnimToolsEditorLibrary::PinControlRigMotionTrail(Sequence.Get(), Rig.Get(), ControlName);
-		if (!NativeTrailId.IsValid())
-		{
-			Error = TEXT("Could not pin a native trail for this control.");
-			return false;
-		}
-		const TArray<FSequencerPinnedMotionTrail> Pinned = USequencerAnimToolsEditorLibrary::GetPinnedMotionTrails();
-		const FSequencerPinnedMotionTrail* Trail = Pinned.FindByPredicate([this](const FSequencerPinnedMotionTrail& Item)
-		{
-			return Item.TrailId == NativeTrailId;
-		});
-		if (!Trail || !Trail->SpaceName.IsEmpty())
-		{
-			NativeTrailId.Invalidate();
-			Error = TEXT("Set the native trail to world space before synchronizing its offset.");
-			return false;
-		}
-		SyncNativeTrail();
-		Error.Reset();
-		return true;
 	}
 
 	bool FSession::AdoptLegacyLayer(FString& Error)
@@ -475,29 +635,6 @@ namespace MotionTrailSmoothing
 		return true;
 	}
 
-	void FSession::SyncNativeTrail()
-	{
-		if (!NativeTrailId.IsValid() || !USequencerAnimToolsEditorLibrary::AreMotionTrailsVisible())
-		{
-			return;
-		}
-		for (const FSequencerPinnedMotionTrail& Pinned : USequencerAnimToolsEditorLibrary::GetPinnedMotionTrails())
-		{
-			if (Pinned.TrailId == NativeTrailId)
-			{
-				if (!Pinned.SpaceName.IsEmpty())
-				{
-					NativeTrailId.Invalidate();
-					StrokeStatus = TEXT("The native trail is not in world space; set it to world space and show it again.");
-					return;
-				}
-				USequencerAnimToolsEditorLibrary::SetMotionTrailOffset(NativeTrailId, CapturedOffset);
-				return;
-			}
-		}
-		NativeTrailId.Invalidate();
-	}
-
 	bool FSession::HasChanges() const
 	{
 		if (Points.Num() != OriginalPoints.Num())
@@ -512,6 +649,102 @@ namespace MotionTrailSmoothing
 			}
 		}
 		return false;
+	}
+
+	bool FSession::BeginStroke()
+	{
+		if (bHasActiveStroke)
+		{
+			return false;
+		}
+		ActiveStroke.Points = Points;
+		ActiveStroke.OriginalPoints = OriginalPoints;
+		ActiveStroke.LocalOffset = LocalOffset;
+		ActiveStroke.CapturedOffset = CapturedOffset;
+		bHasActiveStroke = true;
+		return true;
+	}
+
+	bool FSession::CommitStroke()
+	{
+		if (!bHasActiveStroke)
+		{
+			return false;
+		}
+
+		bool bChanged = !ActiveStroke.LocalOffset.Equals(LocalOffset, 0.001)
+			|| !ActiveStroke.CapturedOffset.Equals(CapturedOffset, 0.001)
+			|| ActiveStroke.Points.Num() != Points.Num()
+			|| ActiveStroke.OriginalPoints.Num() != OriginalPoints.Num();
+		const auto ArePointsEqual = [](const TArray<FPoint>& A, const TArray<FPoint>& B)
+		{
+			if (A.Num() != B.Num())
+			{
+				return false;
+			}
+			for (int32 Index = 0; Index < A.Num(); ++Index)
+			{
+				if (A[Index].bLocked != B[Index].bLocked || !A[Index].Position.Equals(B[Index].Position, 0.001))
+				{
+					return false;
+				}
+			}
+			return true;
+		};
+		bChanged |= !ArePointsEqual(ActiveStroke.Points, Points)
+			|| !ArePointsEqual(ActiveStroke.OriginalPoints, OriginalPoints);
+		if (bChanged)
+		{
+			StrokeHistory.Add(MoveTemp(ActiveStroke));
+		}
+		ActiveStroke = FStrokeSnapshot();
+		bHasActiveStroke = false;
+		return true;
+	}
+
+	bool FSession::CancelStroke()
+	{
+		if (!bHasActiveStroke)
+		{
+			return false;
+		}
+		RestoreStrokeSnapshot(MoveTemp(ActiveStroke));
+		ActiveStroke = FStrokeSnapshot();
+		bHasActiveStroke = false;
+		return true;
+	}
+
+	bool FSession::UndoStroke()
+	{
+		if (bHasActiveStroke || StrokeHistory.IsEmpty())
+		{
+			return false;
+		}
+		FStrokeSnapshot Snapshot = MoveTemp(StrokeHistory.Last());
+		StrokeHistory.Pop(EAllowShrinking::No);
+		RestoreStrokeSnapshot(MoveTemp(Snapshot));
+		return true;
+	}
+
+	void FSession::ResetPreview()
+	{
+		Points = OriginalPoints;
+		ClearStrokeHistory();
+	}
+
+	void FSession::ClearStrokeHistory()
+	{
+		StrokeHistory.Reset();
+		ActiveStroke = FStrokeSnapshot();
+		bHasActiveStroke = false;
+	}
+
+	void FSession::RestoreStrokeSnapshot(FStrokeSnapshot&& Snapshot)
+	{
+		Points = MoveTemp(Snapshot.Points);
+		OriginalPoints = MoveTemp(Snapshot.OriginalPoints);
+		LocalOffset = Snapshot.LocalOffset;
+		CapturedOffset = Snapshot.CapturedOffset;
 	}
 
 	void FSession::ConstrainPreview()
@@ -555,7 +788,6 @@ namespace MotionTrailSmoothing
 			OriginalPoints[Index].Position = NewOriginal;
 		}
 		ConstrainPreview();
-		SyncNativeTrail();
 		return true;
 	}
 
@@ -604,7 +836,9 @@ namespace MotionTrailSmoothing
 			Error = TEXT("Constrained controls are not supported.");
 			return false;
 		}
-		const ERigControlType Type = Rig->GetHierarchy()->GetControlSettingsTopology(Control).ControlType;
+		const FControlSettingsTopology& ControlSettings = Rig->GetHierarchy()->GetControlSettingsTopology(Control);
+		const ERigControlType Type = ControlSettings.ControlType;
+		const ERigControlAxis PrimaryAxis = ControlSettings.PrimaryAxis;
 		const bool bTransform = Type == ERigControlType::Transform || Type == ERigControlType::TransformNoScale || Type == ERigControlType::EulerTransform;
 		if ((!bTransform && (SolveMode != ESolveMode::Translation || Type != ERigControlType::Position))
 			&& (!bTransform && (SolveMode != ESolveMode::Rotation || Type != ERigControlType::Rotator)))
@@ -618,9 +852,13 @@ namespace MotionTrailSmoothing
 			Error = TEXT("A valid helper requires rotation-only mode. Capture the helper again.");
 			return false;
 		}
+		ERigControlType HelperType = ERigControlType::Bool;
+		ERigControlAxis HelperPrimaryAxis = ERigControlAxis::X;
 		if (HelperControl)
 		{
-			const ERigControlType HelperType = Rig->GetHierarchy()->GetControlSettingsTopology(HelperControl).ControlType;
+			const FControlSettingsTopology& HelperSettings = Rig->GetHierarchy()->GetControlSettingsTopology(HelperControl);
+			HelperType = HelperSettings.ControlType;
+			HelperPrimaryAxis = HelperSettings.PrimaryAxis;
 			if (HelperType != ERigControlType::Position && HelperType != ERigControlType::Transform
 				&& HelperType != ERigControlType::TransformNoScale && HelperType != ERigControlType::EulerTransform)
 			{
@@ -732,26 +970,40 @@ namespace MotionTrailSmoothing
 		const TWeakObjectPtr<UMotionTrailLayerData> PreviousLayerData = LayerData;
 		const TArray<TObjectPtr<UMovieSceneSection>> PreviousOwnedSections = LayerData ? LayerData->Sections : TArray<TObjectPtr<UMovieSceneSection>>();
 		UAnimLayer* PreviousLayer = LayerData ? LayerData->Layer.Get() : nullptr;
-		const TArray<FTransform> CurrentTransforms = [&]
+		
+		if (bAlwaysResample)
 		{
-			TRACE_CPUPROFILER_EVENT_SCOPE(MotionTrail_ResampleSource);
-			return UControlRigSequencerEditorLibrary::GetControlRigWorldTransforms(Sequence.Get(), Rig.Get(), ControlName, Frames);
-		}();
-		if (CurrentTransforms.Num() != Transforms.Num())
-		{
-			Error = TEXT("Could not re-sample the captured control.");
-			return false;
-		}
-		TArray<FTransform> CurrentHelperTransforms;
-		if (bHasHelper)
-		{
-			CurrentHelperTransforms = UControlRigSequencerEditorLibrary::GetControlRigWorldTransforms(Sequence.Get(), Rig.Get(), HelperName, Frames);
-			if (CurrentHelperTransforms.Num() != HelperTransforms.Num())
+			const TArray<FTransform> CurrentTransforms = [&]
 			{
-				Error = TEXT("Could not re-sample the helper control.");
+				TRACE_CPUPROFILER_EVENT_SCOPE(MotionTrail_ResampleSource);
+				return UControlRigSequencerEditorLibrary::GetControlRigWorldTransforms(Sequence.Get(), Rig.Get(), ControlName, Frames);
+			}();
+			if (CurrentTransforms.Num() != Transforms.Num())
+			{
+				Error = TEXT("Could not re-sample the captured control.");
 				return false;
 			}
+			TArray<FTransform> CurrentHelperTransforms;
+			if (bHasHelper)
+			{
+				CurrentHelperTransforms = UControlRigSequencerEditorLibrary::GetControlRigWorldTransforms(Sequence.Get(), Rig.Get(), HelperName, Frames);
+				if (CurrentHelperTransforms.Num() != HelperTransforms.Num())
+				{
+					Error = TEXT("Could not re-sample the helper control.");
+					return false;
+				}
+			}
+			
+			for (int32 Index = 0; Index < Frames.Num(); ++Index)
+			{
+				if (!CurrentTransforms[Index].Equals(Transforms[Index], 0.001) || (bHasHelper && !CurrentHelperTransforms[Index].Equals(HelperTransforms[Index], 0.001)))
+				{
+					Error = TEXT("The control animation changed after capture. Capture again.");
+					return false;
+				}
+			}
 		}
+		
 		TArray<FTransform> Targets;
 		Targets.Reserve(Frames.Num());
 		bool bChanged = false;
@@ -760,11 +1012,6 @@ namespace MotionTrailSmoothing
 		int32 LastChanged = INDEX_NONE;
 		for (int32 Index = 0; Index < Frames.Num(); ++Index)
 		{
-			if (!CurrentTransforms[Index].Equals(Transforms[Index], 0.001) || (bHasHelper && !CurrentHelperTransforms[Index].Equals(HelperTransforms[Index], 0.001)))
-			{
-				Error = TEXT("The control animation changed after capture. Capture again.");
-				return false;
-			}
 			const bool bPointChanged = !Points[Index].Position.Equals(OriginalPoints[Index].Position, 0.001);
 			bChanged |= bPointChanged;
 			ChangedCount += bPointChanged ? 1 : 0;
@@ -903,19 +1150,60 @@ namespace MotionTrailSmoothing
 				{
 					Track->SetSectionToKey(NewSection, HelperName);
 				}
+				TArray<FFloatChannelKeyBatch> FullRangeBatches;
 				TRACE_CPUPROFILER_EVENT_SCOPE(MotionTrail_WriteAndVerify);
 				{
+#if 1
 					TRACE_CPUPROFILER_EVENT_SCOPE(MotionTrail_WriteControlKeys);
 					UControlRigSequencerEditorLibrary::SetControlRigWorldTransforms(Sequence.Get(), Rig.Get(), ControlName, WriteFrames, WriteTargets);
+#else
+					// WIP to use the new batch key writing API, which is faster and more efficient than the above SetControlRigWorldTransforms call.
+					TRACE_CPUPROFILER_EVENT_SCOPE(MotionTrail_WriteSectionChannels);
+					const TArray<FName> ControlNames{ControlName};
+					const TArray<FArrayOfRigControlValues> ValueSamples = UControlRigSequencerEditorLibrary::GetControlValues(
+						Sequence.Get(), Rig.Get(), ControlNames, Frames);
+					const TArray<FArrayOfRigControlTransforms> GlobalSamples = UControlRigSequencerEditorLibrary::BatchGetControlTransforms(
+						Sequence.Get(), Rig.Get(), ControlNames, Frames, EControlRigTransformSpace::Global);
+					if (ValueSamples.Num() == 1 && GlobalSamples.Num() == 1
+						&& ValueSamples[0].Values.Num() == Frames.Num()
+						&& GlobalSamples[0].Transforms.Num() == Frames.Num())
+					{
+						TArray<FFloatChannelKeyBatch> WriteBatches;
+						const bool bWriteTranslation = SolveMode == ESolveMode::Translation;
+						const bool bWriteRotation = SolveMode == ESolveMode::Rotation;
+						bSuccess = BuildControlKeyBatches(NewSection, ControlName, Type, PrimaryAxis, Frames, CapturedDisplayRate,
+							CapturedTickRate, Transforms, ValueSamples[0].Values, GlobalSamples[0].Transforms, WriteFrames, WriteTargets,
+							bWriteTranslation, bWriteRotation, WriteBatches)
+							&& (!bSparse || BuildControlKeyBatches(NewSection, ControlName, Type, PrimaryAxis, Frames, CapturedDisplayRate,
+								CapturedTickRate, Transforms, ValueSamples[0].Values, GlobalSamples[0].Transforms, Frames, Targets,
+								bWriteTranslation, bWriteRotation, FullRangeBatches));
+						if (bSuccess)
+						{
+							bSuccess = ApplyControlKeyBatches(NewSection, ControlName, Type, WriteBatches);
+							if (bSuccess)
+							{
+								CurrentSequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::TrackValueChanged);
+							}
+						}
+					}
+#endif
 				}
 
-				bSuccess = true;
-				if (bHasHelper)
+				if (bSuccess && bHasHelper)
 				{
 					TRACE_CPUPROFILER_EVENT_SCOPE(MotionTrail_HelperCorrection);
-					const TArray<FTransform> AfterRotation = UControlRigSequencerEditorLibrary::GetControlRigWorldTransforms( Sequence.Get(), Rig.Get(), ControlName, Frames);
-					TArray<FTransform> HelperTargets = UControlRigSequencerEditorLibrary::GetControlRigWorldTransforms( Sequence.Get(), Rig.Get(), HelperName, Frames);
-					if (AfterRotation.Num() != Frames.Num() || HelperTargets.Num() != Frames.Num())
+					const TArray<FTransform> AfterRotation = UControlRigSequencerEditorLibrary::GetControlRigWorldTransforms(Sequence.Get(), Rig.Get(), ControlName, Frames);
+					const TArray<FTransform> HelperCurrentWorld = UControlRigSequencerEditorLibrary::GetControlRigWorldTransforms(Sequence.Get(), Rig.Get(), HelperName, Frames);
+					TArray<FTransform> HelperTargets = HelperCurrentWorld;
+					const TArray<FName> HelperNames{HelperName};
+					const TArray<FArrayOfRigControlValues> HelperValueSamples = UControlRigSequencerEditorLibrary::GetControlValues(
+						Sequence.Get(), Rig.Get(), HelperNames, Frames);
+					const TArray<FArrayOfRigControlTransforms> HelperGlobalSamples = UControlRigSequencerEditorLibrary::BatchGetControlTransforms(
+						Sequence.Get(), Rig.Get(), HelperNames, Frames, EControlRigTransformSpace::Global);
+					if (AfterRotation.Num() != Frames.Num() || HelperCurrentWorld.Num() != Frames.Num()
+						|| HelperValueSamples.Num() != 1 || HelperGlobalSamples.Num() != 1
+						|| HelperValueSamples[0].Values.Num() != Frames.Num()
+						|| HelperGlobalSamples[0].Transforms.Num() != Frames.Num())
 					{
 						bSuccess = false;
 					}
@@ -925,7 +1213,18 @@ namespace MotionTrailSmoothing
 						{
 							HelperTargets[Index].AddToTranslation(Points[Index].Position - AfterRotation[Index].TransformPosition(CapturedOffset));
 						}
-						UControlRigSequencerEditorLibrary::SetControlRigWorldTransforms(Sequence.Get(), Rig.Get(), HelperName, Frames, HelperTargets);
+						TArray<FFloatChannelKeyBatch> HelperBatches;
+						bSuccess = BuildControlKeyBatches(NewSection, HelperName, HelperType, HelperPrimaryAxis,
+							Frames, CapturedDisplayRate, CapturedTickRate, HelperCurrentWorld, HelperValueSamples[0].Values,
+							HelperGlobalSamples[0].Transforms, Frames, HelperTargets, true, false, HelperBatches);
+						if (bSuccess)
+						{
+							bSuccess = ApplyControlKeyBatches(NewSection, HelperName, HelperType, HelperBatches);
+							if (bSuccess)
+							{
+								CurrentSequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::TrackValueChanged);
+							}
+						}
 					}
 				}
 				const auto VerifyResult = [&]()
@@ -946,8 +1245,7 @@ namespace MotionTrailSmoothing
 					}
 					if (!UnaffectedSubframes.IsEmpty())
 					{
-						const TArray<FTransform> After = UControlRigSequencerEditorLibrary::GetControlRigWorldTransforms(
-							Sequence.Get(), Rig.Get(), ControlName, UnaffectedSubframes, EMovieSceneTimeUnit::TickResolution);
+						const TArray<FTransform> After = UControlRigSequencerEditorLibrary::GetControlRigWorldTransforms(Sequence.Get(), Rig.Get(), ControlName, UnaffectedSubframes, EMovieSceneTimeUnit::TickResolution);
 						if (After.Num() != OriginalSubframes.Num())
 						{
 							return false;
@@ -962,13 +1260,15 @@ namespace MotionTrailSmoothing
 					}
 					return true;
 				};
-				bool bResultValid = VerifyResult();
-				if (bSparse && !bResultValid)
+				bool bResultValid = bSuccess && VerifyResult();
+				if (bSuccess && bSparse && !bResultValid)
 				{
 					TRACE_CPUPROFILER_EVENT_SCOPE(MotionTrail_FullRangeFallback);
-					UControlRigSequencerEditorLibrary::SetControlRigWorldTransforms(
-						Sequence.Get(), Rig.Get(), ControlName, Frames, Targets);
-					bResultValid = VerifyResult();
+					if (ApplyControlKeyBatches(NewSection, ControlName, Type, FullRangeBatches))
+					{
+						CurrentSequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::TrackValueChanged);
+						bResultValid = VerifyResult();
+					}
 				}
 				bSuccess &= bResultValid && CurvesUnchanged(OriginalCurves);
 			}
@@ -1000,12 +1300,12 @@ namespace MotionTrailSmoothing
 		Transforms = MoveTemp(Actual);
 		OriginalPoints = MakeOffsetTrail(Transforms, CapturedOffset);
 		Points = OriginalPoints;
+		ClearStrokeHistory();
 		if (bHasHelper)
 		{
 			HelperTransforms = UControlRigSequencerEditorLibrary::GetControlRigWorldTransforms(Sequence.Get(), Rig.Get(), HelperName, Frames);
 		}
 		CurrentSequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::TrackValueChanged);
-		SyncNativeTrail();
 		Error.Reset();
 		return true;
 	}
