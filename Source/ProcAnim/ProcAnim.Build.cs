@@ -14,6 +14,7 @@ public class ProcAnim : ModuleRules
 				"$(PluginDir)/Source/ProcAnim/Public/AnimCurve",
 				"$(PluginDir)/Source/ProcAnim/Public/Common",
 				"$(PluginDir)/Source/ProcAnim/Public/EditorExtensions",
+				"$(PluginDir)/Source/ProcAnim/Public/MotionTrailSmoothing",
 			}
 			);
 				
@@ -46,6 +47,20 @@ public class ProcAnim : ModuleRules
 				"Engine",
 				"Slate",
 				"SlateCore",
+				"Core", 
+				"UnrealEd", 
+				"InputCore",
+				"Slate", 
+				"SlateCore", 
+				"Sequencer", 
+				"SequencerAnimTools",
+				"MovieScene", 
+				"LevelSequence",
+				"LevelSequenceEditor", 
+				"ControlRig", 
+				"ControlRigEditor", 
+				"Constraints", 
+				"RenderCore"
 				// ... add private dependencies that you statically link with here ...	
 			}
 			);
