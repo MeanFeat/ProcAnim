@@ -19,8 +19,7 @@
 
 void UMotionTrailViewportExtension::Init()
 {
-	DrawHandle = UDebugDrawService::Register(TEXT("Editor"),
-		FDebugDrawDelegate::CreateUObject(this, &UMotionTrailViewportExtension::Draw));
+	DrawHandle = UDebugDrawService::Register(TEXT("Editor"), FDebugDrawDelegate::CreateUObject(this, &UMotionTrailViewportExtension::Draw));
 }
 
 void UMotionTrailViewportExtension::Shutdown()
@@ -187,8 +186,7 @@ void UMotionTrailViewportExtension::Draw(UCanvas* Canvas, APlayerController* Pla
 	for (int32 Index = 1; Index < State->Points.Num(); ++Index)
 	{
 		DrawLine(State->OriginalPoints[Index - 1].Position, State->OriginalPoints[Index].Position, FLinearColor::Gray, State->TrailThickness * 0.5);
-		DrawLine(State->Points[Index - 1].Position, State->Points[Index].Position,
-			TrailColor(State->Points[Index - 1].Position, State->Points[Index].Position), State->TrailThickness);
+		DrawLine(State->Points[Index - 1].Position, State->Points[Index].Position, TrailColor(State->Points[Index - 1].Position, State->Points[Index].Position), State->TrailThickness);
 	}
 	if (State->bLoop && State->Points.Num() > 2)
 	{
@@ -229,12 +227,11 @@ void UMotionTrailViewportExtension::Draw(UCanvas* Canvas, APlayerController* Pla
 			}
 		}
 	}
-	if (bHasBrushPosition && CursorViewport
-		&& Canvas->SceneView->Family->RenderTarget == CursorViewport)
+	if (bHasBrushPosition && CursorViewport && Canvas->SceneView->Family->RenderTarget == CursorViewport)
 	{
 		const FVector Right = Canvas->SceneView->GetViewRight();
 		const FVector Up = Canvas->SceneView->GetViewUp();
-		const double InnerRadius = FMath::Min(State->InnerRadiusRatio, State->Radius);
+		const double InnerRadius = FMath::Min(State->InnerRadius, State->Radius);
 		for (int32 Index = 0; Index < 32; ++Index)
 		{
 			const double A = 2.0 * PI * Index / 32.0;
@@ -254,15 +251,13 @@ void UMotionTrailViewportExtension::Draw(UCanvas* Canvas, APlayerController* Pla
 	}
 }
 
-bool UMotionTrailViewportExtension::GetRay(FEditorViewportClient* Client, FViewport* Viewport,
-	FVector& Origin, FVector& Direction) const
+bool UMotionTrailViewportExtension::GetRay(FEditorViewportClient* Client, FViewport* Viewport, FVector& Origin, FVector& Direction) const
 {
 	if (!Client || !Viewport || !Client->GetScene())
 	{
 		return false;
 	}
-	FSceneViewFamilyContext ViewFamily(FSceneViewFamily::ConstructionValues(Viewport, Client->GetScene(), Client->EngineShowFlags)
-		.SetRealtimeUpdate(Client->IsRealtime()));
+	FSceneViewFamilyContext ViewFamily(FSceneViewFamily::ConstructionValues(Viewport, Client->GetScene(), Client->EngineShowFlags).SetRealtimeUpdate(Client->IsRealtime()));
 	const FSceneView* View = Client->CalcSceneView(&ViewFamily);
 	if (!View)
 	{
@@ -298,8 +293,7 @@ bool UMotionTrailViewportExtension::GetDragPosition(FEditorViewportClient* Clien
 	return true;
 }
 
-bool UMotionTrailViewportExtension::GetBrushPosition(FEditorViewportClient* Client, FViewport* Viewport,
-	FVector& Position)
+bool UMotionTrailViewportExtension::GetBrushPosition(FEditorViewportClient* Client, FViewport* Viewport, FVector& Position)
 {
 	const TSharedPtr<MotionTrailSmoothing::FSession> State = Session.Pin();
 	FVector Origin, Direction;
@@ -333,7 +327,7 @@ bool UMotionTrailViewportExtension::GetBrushPosition(FEditorViewportClient* Clie
 	return GetDragPosition(Client, Viewport, Position);
 }
 
-void UMotionTrailViewportExtension::Paint(const FVector& Position, bool bSmooth)
+void UMotionTrailViewportExtension::Paint(const FVector& Position, const EPaintOperation Operation)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(MotionTrail_Paint);
 	using namespace MotionTrailSmoothing;
@@ -342,19 +336,43 @@ void UMotionTrailViewportExtension::Paint(const FVector& Position, bool bSmooth)
 	{
 		return;
 	}
-	const FBrush Brush{Position, FMath::Min(State->InnerRadiusRatio, State->Radius), State->Radius, State->Falloff};
-	if (bDraggingOffset)
+	
+	const FBrush Brush{Position, FMath::Min(State->InnerRadius, State->Radius), State->Radius, State->Falloff};
+	switch (Operation)
 	{
-		State->MoveOffset(Position - LastPosition, OffsetSampleIndex);
-	}
-	else if (bSmooth)
+	case EPaintOperation::Smooth:
+		{
+			Smooth(State->Points, Brush, State->Strength, State->bLoop);
+		} break;
+	case EPaintOperation::Erase:
+		{
+			Erase(State->Points, State->OriginalPoints, Brush, State->Strength);
+		} break;
+	case EPaintOperation::MoveOffset:
+		{
+			State->MoveOffset(Position - LastPosition, OffsetSampleIndex);
+		} break;
+	case EPaintOperation::ResizeRadius:
+		{
+			State->Radius += (Position - LastPosition).X;
+			State->Radius = FMath::Max(State->Radius, 0.1);
+			if (State->InnerRadius > State->Radius)
+			{
+				State->InnerRadius = State->Radius;
+			}
+		} break;
+	case EPaintOperation::ResizeInnerRadius:
 	{
-		Smooth(State->Points, Brush, State->Strength, State->bLoop);
+		State->InnerRadius += (Position - LastPosition).X;
+		State->InnerRadius = FMath::Clamp(State->InnerRadius, 0.0, State->Radius);
+	} break;
+	case EPaintOperation::Smudge: // fall through
+	default:
+		{
+			Smudge(State->Points, Brush, Position - LastPosition);
+		}
 	}
-	else
-	{
-		Smudge(State->Points, Brush, Position - LastPosition);
-	}
+	
 	State->ConstrainPreview();
 	LastPosition = Position;
 }
@@ -462,7 +480,14 @@ bool UMotionTrailViewportExtension::InputKey(FEditorViewportClient* Client, FVie
 	bHasBrushPosition = true;
 	if (!bOffsetGesture && (Viewport->KeyState(EKeys::LeftShift) || Viewport->KeyState(EKeys::RightShift)))
 	{
-		Paint(LastPosition, true);
+		/*if (Viewport->KeyState(EKeys::LeftControl) || Viewport->KeyState(EKeys::RightControl))
+		{
+			Paint(LastPosition, EPaintOperation::Erase);
+		}
+		else
+		{
+			Paint(LastPosition, EPaintOperation::Smooth);
+		}*/
 	}
 	return true;
 }
@@ -498,7 +523,28 @@ bool UMotionTrailViewportExtension::InputAxis(FEditorViewportClient* Client, FVi
 	FVector Position;
 	if (GetDragPosition(Client, Viewport, Position))
 	{
-		Paint(Position, Viewport->KeyState(EKeys::LeftShift) || Viewport->KeyState(EKeys::RightShift));
+		EPaintOperation Operation = EPaintOperation::Smudge;
+		if (bDraggingOffset)
+		{
+			Operation = EPaintOperation::MoveOffset;
+		}
+		else if (Viewport->KeyState(EKeys::LeftShift))
+		{
+			Operation = EPaintOperation::Smooth;
+		}
+		else if (Viewport->KeyState(EKeys::X))
+		{
+			Operation = EPaintOperation::Erase;
+		}
+		else if (Viewport->KeyState(EKeys::R))
+		{
+			Operation = EPaintOperation::ResizeRadius;
+		}
+		else if (Viewport->KeyState(EKeys::T))
+		{
+			Operation = EPaintOperation::ResizeInnerRadius;
+		}
+		Paint(Position, Operation);
 		BrushPosition = Position;
 		CursorViewport = Viewport;
 		bHasBrushPosition = true;

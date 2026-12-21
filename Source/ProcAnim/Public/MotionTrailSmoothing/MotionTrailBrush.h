@@ -33,4 +33,5 @@ namespace MotionTrailSmoothing
 	// Return false without changing Points if brush settings or inputs are invalid.
 	bool Smudge(TArray<FPoint>& Points, const FBrush& Brush, const FVector& Delta);
 	bool Smooth(TArray<FPoint>& Points, const FBrush& Brush, double Strength, bool bLoop);
+	bool Erase(TArray<FPoint>& AlteredPoints,TArray<FPoint>& OriginalPoints, const FBrush& Brush, double Strength);
 }

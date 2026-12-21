@@ -495,8 +495,8 @@ namespace
 					+ SVerticalBox::Slot().AutoHeight().Padding(0, 2)
 					[
 						NumberField(
-							LOCTEXT("InnerRadius", "Full influence radius"), [this] { return Session->InnerRadiusRatio; },
-							[this](double Value) { Session->InnerRadiusRatio = Value; }, 0.0, 100000.0)
+							LOCTEXT("InnerRadius", "Full influence radius"), [this] { return Session->InnerRadius; },
+							[this](double Value) { Session->InnerRadius = Value; }, 0.0, 100000.0)
 					]
 					+ SVerticalBox::Slot().AutoHeight().Padding(0, 2)
 					[

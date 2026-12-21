@@ -100,7 +100,22 @@ namespace MotionTrailSmoothing
 		return true;
 	}
 
-	bool Smooth(TArray<FPoint>& Points, const FBrush& Brush, double Strength, bool bLoop)
+	bool Erase(TArray<FPoint>& AlteredPoints, TArray<FPoint>& OriginalPoints, const FBrush& Brush, const double Strength)
+	{
+		if (!IsValid(AlteredPoints, Brush) || !FMath::IsFinite(Strength) || Strength < 0.0 || Strength > 1.0)
+		{
+			return false;
+		}
+		
+		for (int32 Index = 0; Index < AlteredPoints.Num(); ++Index)
+		{
+			const FVector Target = OriginalPoints[Index].Position;
+			AlteredPoints[Index].Position = FMath::Lerp(AlteredPoints[Index].Position, Target, Strength * Weight(AlteredPoints[Index].Position, Brush));
+		}
+		return true;
+	}
+
+	bool Smooth(TArray<FPoint>& Points, const FBrush& Brush, const double Strength, const bool bLoop)
 	{
 		if (!IsValid(Points, Brush) || !FMath::IsFinite(Strength) || Strength < 0.0 || Strength > 1.0)
 		{
@@ -111,8 +126,7 @@ namespace MotionTrailSmoothing
 			return true;
 		}
 		const TArray<FPoint> Original = Points;
-		const bool bDuplicatedSeam = bLoop
-			&& (Original[0].Position - Original.Last().Position).SizeSquared() <= FMath::Square(0.01);
+		const bool bDuplicatedSeam = bLoop && (Original[0].Position - Original.Last().Position).SizeSquared() <= FMath::Square(0.01);
 		for (int32 Index = 0; Index < Points.Num(); ++Index)
 		{
 			if (Original[Index].bLocked || (!bLoop && (Index == 0 || Index == Points.Num() - 1)))
@@ -127,8 +141,7 @@ namespace MotionTrailSmoothing
 				Next = 1;
 			}
 			const FVector Target = (Original[Previous].Position + Original[Next].Position) * 0.5;
-			Points[Index].Position = FMath::Lerp(Original[Index].Position, Target,
-				Strength * Weight(Original[Index].Position, Brush));
+			Points[Index].Position = FMath::Lerp(Original[Index].Position, Target,Strength * Weight(Original[Index].Position, Brush));
 		}
 		return true;
 	}
