@@ -35,7 +35,10 @@ public:
 	double DefaultFPS = 30.0;
 
 	UPROPERTY(EditAnywhere, Config, Category = "Animation Authoring|Ghosting")
-	float GhostCaptureOpacity = 0.5f;
+	float GhostCaptureOpacity = 0.5f;	
+	
+	UPROPERTY(EditAnywhere, Config, Category = "Animation Authoring|Ghosting")
+	FLinearColor GhostCaptureColor = FLinearColor::Gray;
 	
 	// todo: should we ust use UAnimationSettings::DefaultFrameRate?
 	UPROPERTY(VisibleAnywhere, Category = "Animation Data")

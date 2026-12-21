@@ -239,7 +239,7 @@ AStaticMeshActor* Ghosting::CaptureMesh(USkeletalMeshComponent* Source, FName Fr
 	Material->SetShadingModel(MSM_DefaultLit);
 	Material->TwoSided = false;
 	UMaterialExpressionConstant3Vector* Color = NewObject<UMaterialExpressionConstant3Vector>(Material);
-	Color->Constant = FLinearColor(0.35f, 0.35f, 0.35f);
+	Color->Constant = FProcAnimModule::PASettings->GhostCaptureColor;
 	Material->GetExpressionCollection().AddExpression(Color);
 	Material->GetEditorOnlyData()->BaseColor.Connect(0, Color);
 	UMaterialExpressionConstant* Opacity = NewObject<UMaterialExpressionConstant>(Material);
