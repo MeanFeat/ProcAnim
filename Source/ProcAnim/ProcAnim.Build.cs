@@ -32,6 +32,7 @@ public class ProcAnim : ModuleRules
 			{
 				"Core",
 				"Sequencer", 
+				"MovieScene",
 				"MovieSceneTools",
 				"CurveEditor", 
 				"Eigen",
@@ -56,7 +57,6 @@ public class ProcAnim : ModuleRules
 				"Slate", 
 				"SlateCore", 
 				"Sequencer", 
-				"MovieScene", 
 				"LevelSequence",
 				"LevelSequenceEditor", 
 				"ControlRig", 
