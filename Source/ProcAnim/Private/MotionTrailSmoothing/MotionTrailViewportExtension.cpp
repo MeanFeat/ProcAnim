@@ -4,6 +4,7 @@
 #include "Editor.h"
 #include "EditorViewportClient.h"
 #include "Engine/Canvas.h"
+#include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "InputCoreTypes.h"
 #include "ISequencer.h"
@@ -16,6 +17,8 @@
 #include "UnrealClient.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "Slate/SceneViewport.h"
+
+#define LOCTEXT_NAMESPACE "MotionTrailViewport"
 
 void UMotionTrailViewportExtension::Init()
 {
@@ -227,15 +230,59 @@ void UMotionTrailViewportExtension::Draw(UCanvas* Canvas, APlayerController* Pla
 			const FVector DirectionA = Right * FMath::Cos(A) + Up * FMath::Sin(A);
 			const FVector DirectionB = Right * FMath::Cos(B) + Up * FMath::Sin(B);
 			DrawLine(BrushPosition + State->Radius * DirectionA,
-				BrushPosition + State->Radius * DirectionB, FLinearColor::Yellow, 1.0f);
+				BrushPosition + State->Radius * DirectionB, FLinearColor::White, 1.0f);
 			if (InnerRadius > UE_SMALL_NUMBER)
 			{
-				FLinearColor InnerColor = FLinearColor::Yellow;
+				FLinearColor InnerColor = FLinearColor::Gray;
 				InnerColor.A = 0.5f;
 				DrawLine(BrushPosition + InnerRadius * DirectionA,
 					BrushPosition + InnerRadius * DirectionB, InnerColor, 1.0f);
 			}
 		}
+	}
+	if (GEngine && GEngine->GetMediumFont())
+	{
+		FText Operation;
+		switch (ActiveOperation)
+		{
+		case EPaintOperation::Smooth:
+			Operation = LOCTEXT("Smooth", "Smooth");
+			break;
+		case EPaintOperation::Erase:
+			Operation = LOCTEXT("Erase", "Erase");
+			break;
+		case EPaintOperation::MoveOffset:
+			Operation = FText::Format(LOCTEXT("MovingOffset", "Moving offset (local): X={0} Y={1} Z={2}"),
+				FText::AsNumber(State->LocalOffset.X), FText::AsNumber(State->LocalOffset.Y),
+				FText::AsNumber(State->LocalOffset.Z));
+			break;
+		case EPaintOperation::ResizeRadius:
+			Operation = FText::Format(LOCTEXT("ResizingRadius", "Resizing radius: {0}"),
+				FText::AsNumber(State->Radius));
+			break;
+		case EPaintOperation::ResizeInnerRadius:
+			Operation = FText::Format(LOCTEXT("ResizingInnerRadius", "Resizing inner radius: {0}"),
+				FText::AsNumber(State->InnerRadius));
+			break;
+		case EPaintOperation::None:
+		case EPaintOperation::Smudge:
+		default:
+			Operation = LOCTEXT("Smudge", "Smudge");
+			break;
+		}
+		const FText Status = FText::Format(LOCTEXT("ControlOperation", "{0}: {1}"),
+			FText::FromName(State->ControlName), Operation);
+		float TextWidth = 0.0f;
+		float TextHeight = 0.0f;
+		Canvas->StrLen(GEngine->GetSmallFont(), Status.ToString(), TextWidth, TextHeight);
+		const float X = (Canvas->ClipX * 0.5f)  - (TextWidth * 0.5f);
+		const float Y = FMath::Max(4.0f, Canvas->ClipY - TextHeight - 24.0f);
+		FCanvasTileItem Background(FVector2D(X - 4.0f, Y - 3.0f), FVector2D(TextWidth + 8.0f, TextHeight + 6.0f), FLinearColor(0.0f, 0.0f, 0.0f, 0.65f));
+		Background.BlendMode = SE_BLEND_Translucent;
+		Canvas->Canvas->DrawItem(Background);
+		FCanvasTextItem TextItem(FVector2D(X, Y), Status, GEngine->GetMediumFont(), FLinearColor::Yellow);
+		TextItem.EnableShadow(FLinearColor::Black);
+		Canvas->Canvas->DrawItem(TextItem);
 	}
 }
 
@@ -516,3 +563,5 @@ bool UMotionTrailViewportExtension::InputAxis(FEditorViewportClient* Client, FVi
 	}
 	return true;
 }
+
+#undef LOCTEXT_NAMESPACE
