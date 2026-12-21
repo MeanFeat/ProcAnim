@@ -27,4 +27,5 @@ private:
 
 	FDelegateHandle SequencerExtensionHandle;
 	FDelegateHandle CurveEditorExtensionHandle;
+	FDelegateHandle PinControlTrackEditorHandle;
 };

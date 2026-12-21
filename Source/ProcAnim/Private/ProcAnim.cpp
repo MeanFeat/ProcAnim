@@ -5,6 +5,8 @@
 #include "ISequencerModule.h"
 #include "ISettingsModule.h"
 #include "PACurveEditorExtension.h"
+#include "PAPinControlTrackEditor.h"
+#include "EditorExtensions/PASequencerTrackEditor.h"
 #include "PASequencerToolbar.h"
 #include "PASettings.h"
 #include "Editor/Sequencer/Private/Sequencer.h"
@@ -23,6 +25,7 @@ void FProcAnimModule::StartupModule()
 {
 	// Sequencer
 	ISequencerModule& SequencerModule = FModuleManager::LoadModuleChecked<ISequencerModule>("Sequencer");
+	PinControlTrackEditorHandle = PARegisterSequencerTrackEditor<FPAPinControlTrackEditor>();
 	const auto OnSequencerCreatedDelegate = FOnSequencerCreated::FDelegate::CreateLambda(
 		[](const TSharedRef<ISequencer>& InSequencer)
 		{
@@ -75,6 +78,7 @@ void FProcAnimModule::ShutdownModule()
 	// we call this function before unloading the module.
 
 	MotionTrailSmoothing::ShutdownEditorExtension();
+	PAUnregisterSequencerTrackEditor(PinControlTrackEditorHandle);
 
 	// TODO: Unregister Editor Extension
 	ISequencerModule& SequencerModule = FModuleManager::LoadModuleChecked<ISequencerModule>("Sequencer");
