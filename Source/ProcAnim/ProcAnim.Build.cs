@@ -14,6 +14,7 @@ public class ProcAnim : ModuleRules
 				"$(PluginDir)/Source/ProcAnim/Public/AnimCurve",
 				"$(PluginDir)/Source/ProcAnim/Public/Common",
 				"$(PluginDir)/Source/ProcAnim/Public/EditorExtensions",
+				"$(PluginDir)/Source/ProcAnim/Public/Ghosting",
 				"$(PluginDir)/Source/ProcAnim/Public/MotionTrailSmoothing",
 			}
 			);
@@ -62,7 +63,10 @@ public class ProcAnim : ModuleRules
 				"ControlRigEditor", 
 				"Constraints", 
 				"WorkspaceMenuStructure",
-				"RenderCore"
+				"RenderCore",
+				"MeshMergeUtilities",
+				"MeshDescription",
+				"StaticMeshDescription"
 				// ... add private dependencies that you statically link with here ...	
 			}
 			);

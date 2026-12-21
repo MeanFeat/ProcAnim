@@ -34,6 +34,9 @@ public:
 	UPROPERTY(EditAnywhere, Config, Category = "Animation Data")
 	double DefaultFPS = 30.0;
 
+	UPROPERTY(EditAnywhere, Config, Category = "Animation Authoring|Ghosting")
+	float GhostCaptureOpacity = 0.5f;
+	
 	// todo: should we ust use UAnimationSettings::DefaultFrameRate?
 	UPROPERTY(VisibleAnywhere, Category = "Animation Data")
 	double DefaultFrameInterval = 1.0/DefaultFPS;

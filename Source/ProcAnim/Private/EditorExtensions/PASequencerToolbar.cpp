@@ -2,6 +2,8 @@
 
 #include "PASequencerToolbar.h"
 #include "ProcAnim.h"
+#include "Ghosting/GhostCapture.h"
+#include "Styling/AppStyle.h"
 
 #define LOCTEXT_NAMESPACE "FProcAnimSequecerToolbar"
 
@@ -25,6 +27,12 @@ void FPASequencerToolbar::CreateSequencerToolbar(FToolBarBuilder& ToolbarBuilder
 		return;
 	}
 	ToolbarBuilder.BeginSection("ProcAnimSequencerTools");
+	ToolbarBuilder.AddToolBarButton(
+		FUIAction(FExecuteAction::CreateStatic(&Ghosting::Capture)),
+		NAME_None,
+		LOCTEXT("ToggleGhost", "Ghost"),
+		LOCTEXT("ToggleGhostTooltip", "Capture the selected skeletal mesh, or delete ghosts at the current Sequencer frame."),
+		FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Camera"));
 	ToolbarBuilder.AddComboButton(
 		FUIAction(),
 		FOnGetContent::CreateStatic(&FPASequencerToolbar::GetMenuContent),
