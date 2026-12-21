@@ -47,14 +47,10 @@ void UMotionTrailViewportExtension::CancelGesture()
 	{
 		State->CancelStroke();
 	}
-	bDragging = false;
-	bDraggingOffset = false;
-	DragViewport = nullptr;
-	CursorViewport = nullptr;
+	ActiveOperation = EPaintOperation::None;
 	bHasBrushPosition = false;
+	DragViewport = nullptr;
 	OffsetSampleIndex = INDEX_NONE;
-	bResizingRadius = false;
-	ResizeViewport = nullptr;
 }
 
 void UMotionTrailViewportExtension::RequestExitBrushMode()
@@ -73,19 +69,12 @@ void UMotionTrailViewportExtension::Tick(float DeltaSeconds)
 	}
 	if (!State || !GEditor)
 	{
-		if (!bDragging)
-		{
-			CursorViewport = nullptr;
-			bHasBrushPosition = false;
-		}
 		return;
 	}
 	GEditor->RedrawLevelEditingViewports();
-	if (!bDragging)
+	if (!IsDragging())
 	{
-		CursorViewport = nullptr;
-		bHasBrushPosition = false;
-		FLevelEditorModule* LevelEditorModule = FModuleManager::GetModulePtr<FLevelEditorModule>(TEXT("LevelEditor"));
+		const FLevelEditorModule* LevelEditorModule = FModuleManager::GetModulePtr<FLevelEditorModule>(TEXT("LevelEditor"));
 		const TSharedPtr<ILevelEditor> LevelEditor = LevelEditorModule ? LevelEditorModule->GetFirstLevelEditor() : nullptr;
 		if (!LevelEditor)
 		{
@@ -114,7 +103,6 @@ void UMotionTrailViewportExtension::Tick(float DeltaSeconds)
 			if (GetBrushPosition(Client.Get(), Viewport.Get(), HoverPosition))
 			{
 				BrushPosition = HoverPosition;
-				CursorViewport = Viewport.Get();
 				bHasBrushPosition = true;
 			}
 			break;
@@ -227,7 +215,7 @@ void UMotionTrailViewportExtension::Draw(UCanvas* Canvas, APlayerController* Pla
 			}
 		}
 	}
-	if (bHasBrushPosition && CursorViewport && Canvas->SceneView->Family->RenderTarget == CursorViewport)
+	if (bHasBrushPosition)
 	{
 		const FVector Right = Canvas->SceneView->GetViewRight();
 		const FVector Up = Canvas->SceneView->GetViewUp();
@@ -264,7 +252,7 @@ bool UMotionTrailViewportExtension::GetRay(FEditorViewportClient* Client, FViewp
 		return false;
 	}
 	FIntPoint MousePosition(Viewport->GetMouseX(), Viewport->GetMouseY());
-	if (bDragging)
+	if (IsDragging())
 	{
 		Viewport->GetUnboundedMousePos(MousePosition);
 	}
@@ -404,34 +392,21 @@ bool UMotionTrailViewportExtension::InputKey(FEditorViewportClient* Client, FVie
 		State->StrokeStatus = TEXT("The last brush gesture was undone.");
 		return true;
 	}
-	if (!bDragging && Viewport)
-	{
-		FVector HoverPosition;
-		if (GetBrushPosition(Client, Viewport, HoverPosition))
-		{
-			BrushPosition = HoverPosition;
-			CursorViewport = Viewport;
-			bHasBrushPosition = true;
-		}
-	}
 	if (Key != EKeys::LeftMouseButton && Key != EKeys::MiddleMouseButton)
 	{
 		return false;
 	}
-	const FKey DragKey = bDraggingOffset ? EKeys::MiddleMouseButton : EKeys::LeftMouseButton;
-	if (bDragging && Key == DragKey && Event == IE_Released)
+	const FKey DragKey = ActiveOperation == EPaintOperation::MoveOffset ? EKeys::MiddleMouseButton : EKeys::LeftMouseButton;
+	if (IsDragging() && Key == DragKey && Event == IE_Released)
 	{
 		State->bIsTrailDirty = State->CommitStroke();
-		bDragging = false;
-		bDraggingOffset = false;
+		ActiveOperation = EPaintOperation::None;
 		DragViewport = nullptr;
 		OffsetSampleIndex = INDEX_NONE;
-		
 		return true;
 	}
 	const bool bOffsetGesture = Key == EKeys::MiddleMouseButton && bCtrl;
-	if (bDragging || Event != IE_Pressed || Viewport->KeyState(EKeys::LeftAlt) || Viewport->KeyState(EKeys::RightAlt)
-		|| (!bOffsetGesture && (Key != EKeys::LeftMouseButton || bCtrl)))
+	if (IsDragging() || Event != IE_Pressed || Viewport->KeyState(EKeys::LeftAlt) || Viewport->KeyState(EKeys::RightAlt) || (!bOffsetGesture && (Key != EKeys::LeftMouseButton || bCtrl)))
 	{
 		return false;
 	}
@@ -471,24 +446,34 @@ bool UMotionTrailViewportExtension::InputKey(FEditorViewportClient* Client, FVie
 	{
 		return false;
 	}
-	bDragging = true;
-	bDraggingOffset = bOffsetGesture;
+	if (bOffsetGesture)
+	{
+		ActiveOperation = EPaintOperation::MoveOffset;
+	}
+	else if (Viewport->KeyState(EKeys::LeftShift) || Viewport->KeyState(EKeys::RightShift))
+	{
+		ActiveOperation = EPaintOperation::Smooth;
+	}
+	else if (Viewport->KeyState(EKeys::X))
+	{
+		ActiveOperation = EPaintOperation::Erase;
+	}
+	else if (Viewport->KeyState(EKeys::R))
+	{
+		ActiveOperation = EPaintOperation::ResizeRadius;
+	}
+	else if (Viewport->KeyState(EKeys::T))
+	{
+		ActiveOperation = EPaintOperation::ResizeInnerRadius;
+	}
+	else
+	{
+		ActiveOperation = EPaintOperation::Smudge;
+	}
 	OffsetSampleIndex = ClosestIndex;
 	DragViewport = Viewport;
 	BrushPosition = LastPosition;
-	CursorViewport = Viewport;
 	bHasBrushPosition = true;
-	if (!bOffsetGesture && (Viewport->KeyState(EKeys::LeftShift) || Viewport->KeyState(EKeys::RightShift)))
-	{
-		/*if (Viewport->KeyState(EKeys::LeftControl) || Viewport->KeyState(EKeys::RightControl))
-		{
-			Paint(LastPosition, EPaintOperation::Erase);
-		}
-		else
-		{
-			Paint(LastPosition, EPaintOperation::Smooth);
-		}*/
-	}
 	return true;
 }
 
@@ -505,13 +490,12 @@ bool UMotionTrailViewportExtension::InputAxis(FEditorViewportClient* Client, FVi
 	{
 		return false;
 	}
-	if (!bDragging)
+	if (!IsDragging())
 	{
 		FVector Position;
 		if (GetBrushPosition(Client, Viewport, Position))
 		{
 			BrushPosition = Position;
-			CursorViewport = Viewport;
 			bHasBrushPosition = true;
 		}
 		return false;
@@ -523,36 +507,12 @@ bool UMotionTrailViewportExtension::InputAxis(FEditorViewportClient* Client, FVi
 	FVector Position;
 	if (GetDragPosition(Client, Viewport, Position))
 	{
-		EPaintOperation Operation = EPaintOperation::Smudge;
-		if (bDraggingOffset)
+		Paint(Position, ActiveOperation);
+		if (ActiveOperation != EPaintOperation::ResizeRadius && ActiveOperation != EPaintOperation::ResizeInnerRadius)
 		{
-			Operation = EPaintOperation::MoveOffset;
+			BrushPosition = Position;
 		}
-		else if (Viewport->KeyState(EKeys::LeftShift))
-		{
-			Operation = EPaintOperation::Smooth;
-		}
-		else if (Viewport->KeyState(EKeys::X))
-		{
-			Operation = EPaintOperation::Erase;
-		}
-		else if (Viewport->KeyState(EKeys::R))
-		{
-			Operation = EPaintOperation::ResizeRadius;
-		}
-		else if (Viewport->KeyState(EKeys::T))
-		{
-			Operation = EPaintOperation::ResizeInnerRadius;
-		}
-		Paint(Position, Operation);
-		BrushPosition = Position;
-		CursorViewport = Viewport;
 		bHasBrushPosition = true;
-	}
-	else
-	{
-		CursorViewport = nullptr;
-		bHasBrushPosition = false;
 	}
 	return true;
 }

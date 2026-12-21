@@ -1264,8 +1264,7 @@ namespace MotionTrailSmoothing
 			return false;
 		}
 		Transforms = MoveTemp(Actual);
-		OriginalPoints = MakeOffsetTrail(Transforms, CapturedOffset);
-		Points = OriginalPoints;
+		Points = MakeOffsetTrail(Transforms, CapturedOffset);
 		ClearStrokeHistory();
 		if (bHasHelper)
 		{

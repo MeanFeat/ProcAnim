@@ -8,6 +8,7 @@ namespace MotionTrailSmoothing { class FSession; }
 
 enum class EPaintOperation : uint8
 {
+	None,
 	Smudge,
 	Smooth,
 	Erase,
@@ -39,6 +40,7 @@ private:
 	void RequestExitBrushMode();
 	void Paint(const FVector& Position, EPaintOperation Operation);
 	void Draw(UCanvas* Canvas, APlayerController* PlayerController) const;
+	bool IsDragging() const { return ActiveOperation != EPaintOperation::None; }
 
 	TWeakPtr<MotionTrailSmoothing::FSession> Session;
 	FSimpleDelegate OnExitBrushMode;
@@ -46,14 +48,9 @@ private:
 	FVector PlaneNormal = FVector::UpVector;
 	FVector LastPosition = FVector::ZeroVector;
 	FVector BrushPosition = FVector::ZeroVector;
-	FViewport* DragViewport = nullptr;
-	FViewport* CursorViewport = nullptr;
-	FViewport* ResizeViewport = nullptr;
-	bool bDragging = false;
-	bool bDraggingOffset = false;
-	bool bResizingRadius = false;
 	bool bHasBrushPosition = false;
+	FViewport* DragViewport = nullptr;
+	EPaintOperation ActiveOperation = EPaintOperation::None;
 	int32 OffsetSampleIndex = INDEX_NONE;
-	double ResizeStartRadius = 0.0;
 	FDelegateHandle DrawHandle;
 };
