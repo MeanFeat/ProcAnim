@@ -365,25 +365,24 @@ namespace MotionTrailSmoothing
 			return false;
 		}
 
-		int32 SelectionCount = 0;
 		for (const FControlRigSequencerBindingProxy& Binding : UControlRigSequencerEditorLibrary::GetControlRigs(CurrentSequence))
 		{
 			if (!Binding.ControlRig || !Binding.Track)
 			{
 				continue;
 			}
-			for (const FName Name : UControlRigSequencerEditorLibrary::GetSelectedControlRigControls(Binding.ControlRig))
+			TArray<FName> SelectedControlNames = UControlRigSequencerEditorLibrary::GetSelectedControlRigControls(Binding.ControlRig);
+			if (SelectedControlNames.Num() > 0)
 			{
 				SelectedRig = Binding.ControlRig;
 				SelectedTrack = Binding.Track;
-				SelectedName = Name;
-				++SelectionCount;
+				SelectedName = SelectedControlNames[0];
 			}
-		}
-		if (SelectionCount != 1)
-		{
-			Error = TEXT("Select exactly one Control Rig control in the focused sequence.");
-			return false;
+			else
+			{
+				Error = TEXT("Select exactly one Control Rig control in the focused sequence.");
+				return false;
+			}
 		}
 
 		const UMovieScene* MovieScene = CurrentSequence->GetMovieScene();
