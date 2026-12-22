@@ -49,6 +49,22 @@ namespace
 		}
 	}
 
+	FText HeatmapModeText(MotionTrailSmoothing::ESpacingHeatmap Mode)
+	{
+		switch (Mode)
+		{
+		case MotionTrailSmoothing::ESpacingHeatmap::Off:
+			return LOCTEXT("HeatmapOff", "Off");
+		case MotionTrailSmoothing::ESpacingHeatmap::Neighbors:
+			return LOCTEXT("HeatmapNeighbors", "Local spacing");
+		case MotionTrailSmoothing::ESpacingHeatmap::DotProduct:
+			return LOCTEXT("HeatmapDotProduct", "Curve direction");
+		case MotionTrailSmoothing::ESpacingHeatmap::Global:
+		default:
+			return LOCTEXT("HeatmapGlobal", "Global spacing");
+		}
+	}
+
 	class FMotionTrailSmoothingEditorExtension
 	{
 	public:
@@ -61,6 +77,14 @@ namespace
 				MotionTrailSmoothing::EFalloffProfile::Linear));
 			FalloffOptions.Add(MakeShared<MotionTrailSmoothing::EFalloffProfile>(
 				MotionTrailSmoothing::EFalloffProfile::Absolute));
+			HeatmapOptions.Add(MakeShared<MotionTrailSmoothing::ESpacingHeatmap>(
+				MotionTrailSmoothing::ESpacingHeatmap::Off));
+			HeatmapOptions.Add(MakeShared<MotionTrailSmoothing::ESpacingHeatmap>(
+				MotionTrailSmoothing::ESpacingHeatmap::Global));
+			HeatmapOptions.Add(MakeShared<MotionTrailSmoothing::ESpacingHeatmap>(
+				MotionTrailSmoothing::ESpacingHeatmap::Neighbors));
+			HeatmapOptions.Add(MakeShared<MotionTrailSmoothing::ESpacingHeatmap>(
+				MotionTrailSmoothing::ESpacingHeatmap::DotProduct));
 			UndoHandle = FEditorDelegates::PostUndoRedo.AddLambda([this]
 			{
 				if (Session && !Session->Frames.IsEmpty())
@@ -439,6 +463,18 @@ namespace
 			return nullptr;
 		}
 
+		TSharedPtr<MotionTrailSmoothing::ESpacingHeatmap> GetHeatmapOption() const
+		{
+			for (const TSharedPtr<MotionTrailSmoothing::ESpacingHeatmap>& Option : HeatmapOptions)
+			{
+				if (Option.IsValid() && *Option == Session->HeatmapMode)
+				{
+					return Option;
+				}
+			}
+			return nullptr;
+		}
+
 		TSharedRef<SDockTab> SpawnTab(const FSpawnTabArgs&)
 		{
 			const TSharedRef<SDockTab> NewTab = SNew(SDockTab)
@@ -566,19 +602,27 @@ namespace
 						SNew(SHorizontalBox)
 						+ SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 16, 0)
 						[
-							SNew(SCheckBox)
-							.IsChecked_Lambda([this]
+							SNew(SComboBox<TSharedPtr<MotionTrailSmoothing::ESpacingHeatmap>>)
+							.OptionsSource(&HeatmapOptions)
+							.InitiallySelectedItem(GetHeatmapOption())
+							.OnGenerateWidget_Lambda([](const TSharedPtr<MotionTrailSmoothing::ESpacingHeatmap>& Option)
 							{
-								return Session->bShowSpeedHeatmap ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
+								return SNew(STextBlock).Text(HeatmapModeText(*Option));
 							})
-							.OnCheckStateChanged_Lambda([this](ECheckBoxState State)
+							.OnSelectionChanged_Lambda([this](TSharedPtr<MotionTrailSmoothing::ESpacingHeatmap> Option, ESelectInfo::Type)
 							{
-								Session->bShowSpeedHeatmap = State == ECheckBoxState::Checked;
+								if (Option.IsValid())
+								{
+									Session->HeatmapMode = *Option;
+								}
 							})
 							.ToolTipText(LOCTEXT("HeatmapTip",
-							                     "Relative per-frame spacing: blue is slow, yellow is intermediate, red is fastest."))
+							                     "Choose global or local spacing, or highlight changes in curve direction."))
 							[
-								SNew(STextBlock).Text(LOCTEXT("Heatmap", "Spacing heatmap"))
+								SNew(STextBlock).Text_Lambda([this]
+								{
+									return HeatmapModeText(Session->HeatmapMode);
+								})
 							]
 						]
 						+ SHorizontalBox::Slot().AutoWidth()
@@ -719,6 +763,7 @@ namespace
 		TSharedPtr<FExtender> ToolbarExtender;
 		TWeakPtr<SDockTab> Tab;
 		TArray<TSharedPtr<MotionTrailSmoothing::EFalloffProfile>> FalloffOptions;
+		TArray<TSharedPtr<MotionTrailSmoothing::ESpacingHeatmap>> HeatmapOptions;
 		TWeakObjectPtr<UEditorWorldExtensionCollection> Collection;
 		TWeakObjectPtr<UMotionTrailViewportExtension> Extension;
 		TWeakPtr<SLevelViewport> ObservedLevelViewport;

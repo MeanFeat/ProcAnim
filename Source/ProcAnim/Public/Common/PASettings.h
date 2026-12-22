@@ -40,6 +40,12 @@ public:
 	UPROPERTY(EditAnywhere, Config, Category = "Animation Authoring|Ghosting")
 	FLinearColor GhostCaptureColor = FLinearColor::Gray;
 	
+	UPROPERTY(EditAnywhere, Config, Category = "Animation Authoring|MotionTrail|HeatMap", Meta = (ClampMin = "1.0", ClampMax = "10.0"))
+	double HeatMapSensitivity = 5.0;
+	
+	UPROPERTY(EditAnywhere, Config, Category = "Animation Authoring|MotionTrail|HeatMap", Meta = (ClampMin = "1"))
+	int32 HeatMapNeighbourCount = 8;
+	
 	// todo: should we ust use UAnimationSettings::DefaultFrameRate?
 	UPROPERTY(VisibleAnywhere, Category = "Animation Data")
 	double DefaultFrameInterval = 1.0/DefaultFPS;

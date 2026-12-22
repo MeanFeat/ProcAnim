@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "MotionTrailBrush.h"
+#include "MotionTrailHeatmap.h"
 #include "MotionTrailSolve.h"
 
 class ISequencer;
@@ -39,7 +40,7 @@ namespace MotionTrailSmoothing
 		EFalloffProfile Falloff = EFalloffProfile::Gaussian;
 		bool bLoop = false;
 		double TrailThickness = 5.0;
-		bool bShowSpeedHeatmap = true;
+		ESpacingHeatmap HeatmapMode = ESpacingHeatmap::Global;
 		bool bShowFrameMarkers = false;
 		bool bAlwaysResample = false;
 		ESolveMode SolveMode = ESolveMode::Rotation;

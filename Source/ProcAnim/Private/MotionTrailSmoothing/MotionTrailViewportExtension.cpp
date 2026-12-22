@@ -9,6 +9,7 @@
 #include "InputCoreTypes.h"
 #include "ISequencer.h"
 #include "LevelEditor.h"
+#include "MotionTrailHeatmap.h"
 #include "MotionTrailSession.h"
 #include "CanvasItem.h"
 #include "Modules/ModuleManager.h"
@@ -133,56 +134,18 @@ void UMotionTrailViewportExtension::Draw(UCanvas* Canvas, APlayerController* Pla
 			Canvas->Canvas->DrawItem(Line);
 		}
 	};
-	double AverageSpacing = 0.0;
-	double MinSpacing = 99999.0;
-	double MaxSpacing = 0.0;
-	if (State->bShowSpeedHeatmap)
-	{
-		for (int32 Index = 1; Index < State->Points.Num(); ++Index)
-		{
-			const double PointDistance = FVector::Distance(State->Points[Index - 1].Position, State->Points[Index].Position);
-			AverageSpacing += PointDistance;
-			MaxSpacing = FMath::Max(MaxSpacing, PointDistance);
-			MinSpacing = FMath::Min(MinSpacing, PointDistance);
-		}
-		if (State->bLoop && State->Points.Num() > 2)
-		{
-			const double PointDistance = FVector::Distance(State->Points.Last().Position, State->Points[0].Position);
-			AverageSpacing += PointDistance;
-			MaxSpacing = FMath::Max(MaxSpacing, PointDistance);
-			MinSpacing = FMath::Min(MinSpacing, PointDistance);
-		}
-		AverageSpacing /= FMath::Max(1, State->Points.Num() - 1);
-	}
-	const auto TrailColor = [&State, MinSpacing, MaxSpacing, AverageSpacing](const FVector& A, const FVector& B)
-	{
-		if (!State->bShowSpeedHeatmap || MinSpacing >= MaxSpacing || AverageSpacing <= UE_SMALL_NUMBER || State->Points.Num() < 2)
-		{
-			return FLinearColor(0, 1, 1);
-		}
-		
-		const double Distance = FVector::Distance(A, B);
-		constexpr FLinearColor Slow(0.0f, 0.3f, 1.0f);
-		constexpr FLinearColor Medium(1.0f, 1.0f, 0.0f);
-		constexpr FLinearColor Fast(1.0f, 0.0f, 0.0f);
-		if (Distance <= AverageSpacing)
-		{
-			return FMath::Lerp(Slow, Medium, static_cast<float>((Distance-MinSpacing)/(AverageSpacing-MinSpacing)) );
-		}
-		else
-		{
-			return FMath::Lerp(Medium, Fast, static_cast<float>((Distance-AverageSpacing)/(MaxSpacing - AverageSpacing)));
-		}
-	};
+	const MotionTrailSmoothing::FSpacingHeatmap Heatmap = MotionTrailSmoothing::MakeSpacingHeatmap(State->Points, State->bLoop, State->HeatmapMode);
 	for (int32 Index = 1; Index < State->Points.Num(); ++Index)
 	{
 		DrawLine(State->OriginalPoints[Index - 1].Position, State->OriginalPoints[Index].Position, FLinearColor::Gray, State->TrailThickness * 0.5);
-		DrawLine(State->Points[Index - 1].Position, State->Points[Index].Position, TrailColor(State->Points[Index - 1].Position, State->Points[Index].Position), State->TrailThickness);
+		const FLinearColor Color = Heatmap.SegmentColors.IsValidIndex(Index - 1) ? Heatmap.SegmentColors[Index - 1] : FLinearColor(0, 1, 1);
+		DrawLine(State->Points[Index - 1].Position, State->Points[Index].Position, Color, State->TrailThickness);
 	}
-	if (State->bLoop && State->Points.Num() > 2)
+	if (Heatmap.bHasClosingSegment)
 	{
-		DrawLine(State->Points.Last().Position, State->Points[0].Position,
-			TrailColor(State->Points.Last().Position, State->Points[0].Position), 2.0f);
+		const int32 ClosingSegmentIndex = State->Points.Num() - 1;
+		const FLinearColor Color = Heatmap.SegmentColors.IsValidIndex(ClosingSegmentIndex) ? Heatmap.SegmentColors[ClosingSegmentIndex] : FLinearColor(0, 1, 1);
+		DrawLine(State->Points.Last().Position, State->Points[0].Position, Color, 2.0f);
 	}
 	if (State->bShowFrameMarkers)
 	{
@@ -190,8 +153,7 @@ void UMotionTrailViewportExtension::Draw(UCanvas* Canvas, APlayerController* Pla
 		if (const TSharedPtr<ISequencer> Sequencer = State->Sequencer.Pin())
 		{
 			const FQualifiedFrameTime LocalTime = Sequencer->GetLocalTime();
-			CurrentFrame = FFrameRate::TransformTime(LocalTime.Time, LocalTime.Rate,
-				State->CapturedDisplayRate).RoundToFrame().Value;
+			CurrentFrame = FFrameRate::TransformTime(LocalTime.Time, LocalTime.Rate, State->CapturedDisplayRate).RoundToFrame().Value;
 		}
 		for (int32 Index = 0; Index < State->Points.Num(); ++Index)
 		{
@@ -389,7 +351,7 @@ void UMotionTrailViewportExtension::Paint(const FVector& Position, const EPaintO
 		} break;
 	case EPaintOperation::ResizeRadius:
 		{
-			State->Radius += (Position - LastPosition).X;
+			State->Radius -= (Position - LastPosition).X;
 			State->Radius = FMath::Max(State->Radius, 0.1);
 			if (State->InnerRadius > State->Radius)
 			{
@@ -398,7 +360,7 @@ void UMotionTrailViewportExtension::Paint(const FVector& Position, const EPaintO
 		} break;
 	case EPaintOperation::ResizeInnerRadius:
 	{
-		State->InnerRadius += (Position - LastPosition).X;
+		State->InnerRadius -= (Position - LastPosition).X;
 		State->InnerRadius = FMath::Clamp(State->InnerRadius, 0.0, State->Radius);
 	} break;
 	case EPaintOperation::Smudge: // fall through
