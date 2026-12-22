@@ -13,8 +13,7 @@ enum class EPaintOperation : uint8
 	Smooth,
 	Erase,
 	MoveOffset,
-	ResizeRadius,
-	ResizeInnerRadius
+	ResizeRadius
 };
 
 UCLASS()

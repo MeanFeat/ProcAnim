@@ -184,7 +184,7 @@ void UMotionTrailViewportExtension::Draw(UCanvas* Canvas, APlayerController* Pla
 	{
 		const FVector Right = Canvas->SceneView->GetViewRight();
 		const FVector Up = Canvas->SceneView->GetViewUp();
-		const double InnerRadius = FMath::Min(State->InnerRadius, State->Radius);
+		const double InnerRadius = State->Radius * State->InnerRadiusRatio;
 		for (int32 Index = 0; Index < 32; ++Index)
 		{
 			const double A = 2.0 * PI * Index / 32.0;
@@ -221,10 +221,6 @@ void UMotionTrailViewportExtension::Draw(UCanvas* Canvas, APlayerController* Pla
 		case EPaintOperation::ResizeRadius:
 			Operation = FText::Format(LOCTEXT("ResizingRadius", "Resizing radius: {0}"),
 				FText::AsNumber(State->Radius));
-			break;
-		case EPaintOperation::ResizeInnerRadius:
-			Operation = FText::Format(LOCTEXT("ResizingInnerRadius", "Resizing inner radius: {0}"),
-				FText::AsNumber(State->InnerRadius));
 			break;
 		case EPaintOperation::None:
 		case EPaintOperation::Smudge:
@@ -333,8 +329,7 @@ void UMotionTrailViewportExtension::Paint(const FVector& Position, const EPaintO
 	{
 		return;
 	}
-	
-	const FBrush Brush{Position, FMath::Min(State->InnerRadius, State->Radius), State->Radius, State->Falloff};
+	const FBrush Brush{Position, State->Radius * State->InnerRadiusRatio, State->Radius, State->Falloff};
 	switch (Operation)
 	{
 	case EPaintOperation::Smooth:
@@ -353,16 +348,7 @@ void UMotionTrailViewportExtension::Paint(const FVector& Position, const EPaintO
 		{
 			State->Radius -= (Position - LastPosition).X;
 			State->Radius = FMath::Max(State->Radius, 0.1);
-			if (State->InnerRadius > State->Radius)
-			{
-				State->InnerRadius = State->Radius;
-			}
 		} break;
-	case EPaintOperation::ResizeInnerRadius:
-	{
-		State->InnerRadius -= (Position - LastPosition).X;
-		State->InnerRadius = FMath::Clamp(State->InnerRadius, 0.0, State->Radius);
-	} break;
 	case EPaintOperation::Smudge: // fall through
 	default:
 		{
@@ -471,10 +457,6 @@ bool UMotionTrailViewportExtension::InputKey(FEditorViewportClient* Client, FVie
 	{
 		ActiveOperation = EPaintOperation::ResizeRadius;
 	}
-	else if (Viewport->KeyState(EKeys::T))
-	{
-		ActiveOperation = EPaintOperation::ResizeInnerRadius;
-	}
 	else
 	{
 		ActiveOperation = EPaintOperation::Smudge;
@@ -517,7 +499,7 @@ bool UMotionTrailViewportExtension::InputAxis(FEditorViewportClient* Client, FVi
 	if (GetDragPosition(Client, Viewport, Position))
 	{
 		Paint(Position, ActiveOperation);
-		if (ActiveOperation != EPaintOperation::ResizeRadius && ActiveOperation != EPaintOperation::ResizeInnerRadius)
+		if (ActiveOperation != EPaintOperation::ResizeRadius)
 		{
 			BrushPosition = Position;
 		}

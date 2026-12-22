@@ -35,7 +35,7 @@ namespace MotionTrailSmoothing
 
 		FVector LocalOffset = FVector(0.0, 0.0, 0.0);
 		double Radius = 20.0;
-		double InnerRadius = 5.0;
+		double InnerRadiusRatio = 0.25;
 		double Strength = 0.25;
 		EFalloffProfile Falloff = EFalloffProfile::Gaussian;
 		bool bLoop = false;
