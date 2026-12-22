@@ -12,6 +12,7 @@
 #include "Styling/AppStyle.h"
 #include "Widgets/Images/SImage.h"
 #include "Widgets/Input/SButton.h"
+#include "Widgets/Text/STextBlock.h"
 
 #define LOCTEXT_NAMESPACE "PAPinControlTrackEditor"
 
@@ -269,22 +270,63 @@ TSharedPtr<SWidget> FPAPinControlTrackEditor::BuildOutlinerEditWidget(const FGui
 		return nullptr;
 	}
 
-	return SNew(SButton)
-		.ButtonStyle(FAppStyle::Get(), "HoverHintOnly")
-		.ContentPadding(2.0f)
-		.ToolTipText(LOCTEXT("AddPinControlSectionTooltip", "Add a pin section for the selected Control Rig controls."))
-		.IsEnabled_Lambda([this, ObjectBinding, PinTrack]
-		{
-			return CanAddPinControlSection(ObjectBinding, PinTrack);
-		})
-		.OnClicked_Lambda([this, ObjectBinding, PinTrack, TrackInsertRowIndex = Params.TrackInsertRowIndex]
-		{
-			AddPinControlSection(ObjectBinding, PinTrack, TrackInsertRowIndex);
-			return FReply::Handled();
-		})
+	return SNew(SHorizontalBox)
+		+ SHorizontalBox::Slot().AutoWidth()
 		[
-			SNew(SImage)
-			.Image(FAppStyle::Get().GetBrush("Icons.Plus"))
+			SNew(SButton)
+			.ButtonStyle(FAppStyle::Get(), "HoverHintOnly")
+			.ContentPadding(2.0f)
+			.ToolTipText(LOCTEXT("AddTranslationPinTooltip", "Add a translation-only pin section for the selected controls."))
+			.IsEnabled_Lambda([this, ObjectBinding, PinTrack]
+			{
+				return CanAddPinControlSection(ObjectBinding, PinTrack);
+			})
+			.OnClicked_Lambda([this, ObjectBinding, PinTrack, TrackInsertRowIndex = Params.TrackInsertRowIndex]
+			{
+				AddPinControlSection(ObjectBinding, PinTrack, true, false, TrackInsertRowIndex);
+				return FReply::Handled();
+			})
+			[
+				SNew(STextBlock).Text(LOCTEXT("AddTranslationPinLabel", "T"))
+			]
+		]
+		+ SHorizontalBox::Slot().AutoWidth()
+		[
+			SNew(SButton)
+			.ButtonStyle(FAppStyle::Get(), "HoverHintOnly")
+			.ContentPadding(2.0f)
+			.ToolTipText(LOCTEXT("AddRotationPinTooltip", "Add a rotation-only pin section for the selected controls."))
+			.IsEnabled_Lambda([this, ObjectBinding, PinTrack]
+			{
+				return CanAddPinControlSection(ObjectBinding, PinTrack);
+			})
+			.OnClicked_Lambda([this, ObjectBinding, PinTrack, TrackInsertRowIndex = Params.TrackInsertRowIndex]
+			{
+				AddPinControlSection(ObjectBinding, PinTrack, false, true, TrackInsertRowIndex);
+				return FReply::Handled();
+			})
+			[
+				SNew(STextBlock).Text(LOCTEXT("AddRotationPinLabel", "R"))
+			]
+		]
+		+ SHorizontalBox::Slot().AutoWidth()
+		[
+			SNew(SButton)
+			.ButtonStyle(FAppStyle::Get(), "HoverHintOnly")
+			.ContentPadding(2.0f)
+			.ToolTipText(LOCTEXT("AddAllPinTooltip", "Add a pin section for all translation and rotation attributes."))
+			.IsEnabled_Lambda([this, ObjectBinding, PinTrack]
+			{
+				return CanAddPinControlSection(ObjectBinding, PinTrack);
+			})
+			.OnClicked_Lambda([this, ObjectBinding, PinTrack, TrackInsertRowIndex = Params.TrackInsertRowIndex]
+			{
+				AddPinControlSection(ObjectBinding, PinTrack, true, true, TrackInsertRowIndex);
+				return FReply::Handled();
+			})
+			[
+				SNew(STextBlock).Text(LOCTEXT("AddAllPinLabel", "A"))
+			]
 		];
 }
 
@@ -445,7 +487,7 @@ bool FPAPinControlTrackEditor::CanAddPinControlSection(const FGuid& ObjectBindin
 }
 
 void FPAPinControlTrackEditor::AddPinControlSection(const FGuid& ObjectBinding, UPAPinControlTrack* PinTrack,
-	const int32 TrackInsertRowIndex)
+	const bool bPinTranslation, const bool bPinRotation, const int32 TrackInsertRowIndex)
 {
 	const TSharedPtr<ISequencer> Sequencer = GetSequencer();
 	if (!Sequencer.IsValid() || !PinTrack)
@@ -528,10 +570,19 @@ void FPAPinControlTrackEditor::AddPinControlSection(const FGuid& ObjectBinding, 
 
 				PinSection->PinnedTranslation = Samples[0].GetTranslation();
 				PinSection->PinnedRotation = Samples[0].Rotator();
-				PinSection->bTranslateX = IsTransformRigControl(ControlType) || ControlType == ERigControlType::Position;
+				const bool bSupportsTranslation = IsTransformRigControl(ControlType) || ControlType == ERigControlType::Position;
+				const bool bSupportsRotation = IsTransformRigControl(ControlType) || ControlType == ERigControlType::Rotator;
+				const bool bPinControlTranslation = bPinTranslation && bSupportsTranslation;
+				const bool bPinControlRotation = bPinRotation && bSupportsRotation;
+				if (!bPinControlTranslation && !bPinControlRotation)
+				{
+					continue;
+				}
+
+				PinSection->bTranslateX = bPinControlTranslation;
 				PinSection->bTranslateY = PinSection->bTranslateX;
 				PinSection->bTranslateZ = PinSection->bTranslateX;
-				PinSection->bPitch = IsTransformRigControl(ControlType) || ControlType == ERigControlType::Rotator;
+				PinSection->bPitch = bPinControlRotation;
 				PinSection->bYaw = PinSection->bPitch;
 				PinSection->bRoll = PinSection->bPitch;
 				PinSection->SetRowIndex(TrackInsertRowIndex);

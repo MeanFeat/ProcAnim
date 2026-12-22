@@ -49,22 +49,22 @@ public:
 	FRotator PinnedRotation = FRotator::ZeroRotator;
 
 	UPROPERTY()
-	bool bTranslateX = true;
+	bool bTranslateX = false;
 
 	UPROPERTY()
-	bool bTranslateY = true;
+	bool bTranslateY = false;
 
 	UPROPERTY()
-	bool bTranslateZ = true;
+	bool bTranslateZ = false;
 
 	UPROPERTY()
-	bool bPitch = true;
+	bool bPitch = false;
 
 	UPROPERTY()
-	bool bYaw = true;
+	bool bYaw = false;
 
 	UPROPERTY()
-	bool bRoll = true;
+	bool bRoll = false;
 
 	UPROPERTY()
 	TArray<FPAPinControlChannelSnapshot> OriginalChannels;

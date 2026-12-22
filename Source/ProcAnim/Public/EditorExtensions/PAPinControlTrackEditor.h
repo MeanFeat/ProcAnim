@@ -45,7 +45,8 @@ public:
 
 private:
 	void AddPinControlTrack();
-	void AddPinControlSection(const FGuid& ObjectBinding, UPAPinControlTrack* PinTrack, int32 TrackInsertRowIndex);
+	void AddPinControlSection(const FGuid& ObjectBinding, UPAPinControlTrack* PinTrack,
+		bool bPinTranslation, bool bPinRotation, int32 TrackInsertRowIndex);
 	bool CanAddPinControlTrack() const;
 	bool CanAddPinControlSection(const FGuid& ObjectBinding, const UPAPinControlTrack* PinTrack) const;
 };
